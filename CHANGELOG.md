@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Pins aegis 0.5.0 and parallax a9bd0c5, on it, which the train releases before retrofit; development on preflight 9189aab and shakedown f0a774c until the train tags them, and the workflow generated for that preflight's ci, release and nightly tiers.
 - Pins aegis f52eabe, still 0.2.4, the one aegis the family builds on, and parallax 4d3c554, on it. retrofit builds on them unchanged. Development on preflight's ci-standard 158c176.
 - Development on preflight's ci-standard f991816 and shakedown 327bc61, whose fuzz runner takes the options preflight passes it.
 - Pins aegis dc3ed602, still 0.2.4; development on preflight's ci-standard 0990716 and glint 0.8, and shakedown ed5a873. The patches and the upstream's files are read in one input seam (`src/input.zig`).
