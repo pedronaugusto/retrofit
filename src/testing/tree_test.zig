@@ -26,7 +26,7 @@ const Fixture = struct {
     }
 
     fn write(f: *Fixture, path: []const u8, data: []const u8) !void {
-        if (std.fs.path.dirname(path)) |parent| try f.tmp.dir.createDirPath(testing.io, parent);
+        if (std.Io.Dir.path.dirname(path)) |parent| try f.tmp.dir.createDirPath(testing.io, parent);
         try f.tmp.dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
     }
 
@@ -38,7 +38,7 @@ const Fixture = struct {
     fn make(f: *Fixture, io: Io, names: []const []const u8, diagnostic: *tree.Diagnostic) !void {
         const a = f.arena.allocator();
         var paths: std.ArrayList([]const u8) = .empty;
-        for (names) |name| try paths.append(a, try std.fs.path.join(a, &.{ f.root, "patches", name }));
+        for (names) |name| try paths.append(a, try std.Io.Dir.path.join(a, &.{ f.root, "patches", name }));
         try f.tmp.dir.deleteTree(testing.io, "out");
         var upstream = try f.tmp.dir.openDir(testing.io, "upstream", .{ .iterate = true });
         defer upstream.close(testing.io);

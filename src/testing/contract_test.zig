@@ -115,7 +115,7 @@ test "a series makes exactly the tree it says; one byte changed under a hunk ref
             try tmp.dir.writeFile(io, .{ .sub_path = "0001.patch", .data = patch.written() });
 
             const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-            const patch_path = try std.fs.path.join(a, &.{ root, "0001.patch" });
+            const patch_path = try std.Io.Dir.path.join(a, &.{ root, "0001.patch" });
             var upstream = try tmp.dir.openDir(io, "upstream", .{ .iterate = true });
             defer upstream.close(io);
             var out = try tmp.dir.createDirPathOpen(io, "out", .{});

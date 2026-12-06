@@ -37,7 +37,7 @@ pub const Diagnostic = struct { message: []const u8 = "" };
 pub fn make(io: Io, gpa: Allocator, upstream: Io.Dir, out: Io.Dir, patches: []const []const u8, diagnostic: *Diagnostic) Error!void {
     try copy(io, gpa, upstream, out, diagnostic);
     for (patches) |path| {
-        const name = std.fs.path.basename(path);
+        const name = std.Io.Dir.path.basename(path);
         const bytes = try input.patch(io, gpa, path, series.limits.patch_bytes);
         defer gpa.free(bytes);
         var read_diagnostic: series.Diagnostic = .{};
@@ -109,7 +109,7 @@ fn applyChange(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, change: se
         .modify, .create, .rename, .copy => {},
     }
     const to = try native(gpa, change.to.?);
-    if (std.fs.path.dirname(to)) |parent| try dir.createDirPath(io, parent);
+    if (std.Io.Dir.path.dirname(to)) |parent| try dir.createDirPath(io, parent);
     try dir.writeFile(io, .{ .sub_path = to, .data = result });
     if (change.kind == .rename) try dir.deleteFile(io, try native(gpa, change.from.?));
 }
@@ -136,5 +136,5 @@ fn mismatch(gpa: Allocator, base: []const u8, hunk: parallax.patch.Hunk) Allocat
 
 /// A patch's `/`-separated path as this host spells it.
 fn native(gpa: Allocator, path: series.Path) Allocator.Error![]const u8 {
-    return std.mem.replaceOwned(u8, gpa, path.bytes, "/", std.fs.path.sep_str);
+    return std.mem.replaceOwned(u8, gpa, path.bytes, "/", std.Io.Dir.path.sep_str);
 }
