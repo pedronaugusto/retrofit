@@ -10,8 +10,8 @@
             .hash = "aegis-0.5.0-rsxourRYDgBBm4yeSU1kWElAmUuEXC6qoeZPs_FVLRUs",
         },
         .parallax = .{
-            .url = "git+https://github.com/pedronaugusto/parallax#a9bd0c5784b3d276bc3e06872d2d3606e13ed825",
-            .hash = "parallax-0.3.0-lz9Br_DfBgD714kOzevLb5abuLJGN_37p94peHfvZ3Qq",
+            .url = "git+https://github.com/pedronaugusto/parallax#faee5ec914bf923718ea19842f3331687cc34969",
+            .hash = "parallax-0.3.0-lz9Br9TfBgA7KGlW1kyLslEDQ8rXxFTTTRliyg6kivj5",
         },
     },
     .dev_dependencies = .{
