@@ -10,18 +10,18 @@
             .hash = "aegis-0.5.0-rsxourRYDgBBm4yeSU1kWElAmUuEXC6qoeZPs_FVLRUs",
         },
         .parallax = .{
-            .url = "git+https://github.com/pedronaugusto/parallax#15657a14f683c5492569883102afea7ff854dbcc",
-            .hash = "parallax-0.3.0-lz9Br9zfBgDiElj93oohNB2tPu8CZIMEfiN16JV5oz7V",
+            .url = "git+https://github.com/pedronaugusto/parallax#6d98e505c5c85c918600bc0ca06dac515d1daf0c",
+            .hash = "parallax-0.3.0-lz9Br_vfBgAtPD3LQTJlSC4i_GR4t3zCCk-9o98A5GNl",
         },
     },
     .dev_dependencies = .{
         .preflight = .{
-            .url = "git+https://github.com/pedronaugusto/preflight#fab26f210fc23c52927effb4df3fabd57ff729bc",
-            .hash = "preflight-0.20.0-LX1ZwsC4KQBU1OTGnSyv5XhWqTV8hUdo3D-bB3c04NiC",
+            .url = "git+https://github.com/pedronaugusto/preflight#4352cd20502d67162de200e72bd6c6c3f32f6fd4",
+            .hash = "preflight-0.20.0-LX1ZwkOJKwCmmZyjEOc6375uACYqYPkE1ij2Rf30jOdj",
         },
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#1f0ff62b777d6db0ca06d627daa30e121c71517f",
-            .hash = "shakedown-0.7.0-BR8U443UHABxOaOoPuWWAPcpB6yZo--Hyq6q_I7hCuOF",
+            .url = "git+https://github.com/pedronaugusto/shakedown#5d278e3ebc36e63bce8042f5a5ae251bdd2fec11",
+            .hash = "shakedown-0.8.0-BR8U40gSHQDdBB4ICK-qnoQ_icweKfeUSnOi8NnzRueh",
         },
     },
 }
