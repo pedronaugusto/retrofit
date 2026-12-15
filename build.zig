@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) void {
 /// dependency; the patches directory must exist when that build is configured.
 pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.LazyPath) std.Build.LazyPath {
     const self = b.dependencyFromBuildZig(@This(), .{});
-    const exe = b.addExecutable(.{ .name = "retrofit", .root_module = program(b, self.builder, b.graph.host, .ReleaseSafe) });
+    const exe = b.addExecutable(.{ .name = "retrofit", .root_module = program(b, self.builder, b.graph.host, .safe) });
     const run = b.addRunArtifact(exe);
     run.addDirectoryArg2(upstream, .{});
     const tree = run.addOutputDirectoryArg2("patched", .{});
