@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
 - Pins aegis 0.5.0 and parallax 15657a1, on it, which the train releases before retrofit; development on preflight fab26f2 and shakedown 1f0ff62 until the train tags them, and the workflow generated for that preflight's ci, release and nightly tiers.
 - Pins aegis f52eabe, still 0.2.4, the one aegis the family builds on, and parallax 4d3c554, on it. retrofit builds on them unchanged. Development on preflight's ci-standard 158c176.
 - Development on preflight's ci-standard f991816 and shakedown 327bc61, whose fuzz runner takes the options preflight passes it.
