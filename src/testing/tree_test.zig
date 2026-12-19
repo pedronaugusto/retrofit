@@ -5,6 +5,7 @@ const std = @import("std");
 const shakedown = @import("shakedown");
 const tree = @import("../tree.zig");
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Io = std.Io;
 
 const Fixture = struct {
@@ -49,7 +50,7 @@ const Fixture = struct {
 
     fn refused(f: *Fixture, names: []const []const u8, expected: anyerror, message: []const u8) !void {
         var diagnostic: tree.Diagnostic = .{};
-        try testing.expectError(expected, f.make(testing.io, names, &diagnostic));
+        try expect.failure(expected, f.make(testing.io, names, &diagnostic));
         if (!std.mem.eql(u8, diagnostic.message, message)) {
             std.debug.print("message: {s}\n", .{diagnostic.message});
             return error.TestUnexpectedResult;
@@ -137,8 +138,8 @@ test "files are created, deleted, renamed and copied; a created file the tree ho
     try testing.expectEqualStrings("a\n", try f.read("out/moved/a.c"));
     try testing.expectEqualStrings("b\n", try f.read("out/b.c"));
     try testing.expectEqualStrings("c\n", try f.read("out/c.c"));
-    try testing.expectError(error.FileNotFound, f.read("out/gone.c"));
-    try testing.expectError(error.FileNotFound, f.read("out/a.c"));
+    try expect.failure(error.FileNotFound, f.read("out/gone.c"));
+    try expect.failure(error.FileNotFound, f.read("out/a.c"));
 
     try f.write("patches/exists.patch", "--- /dev/null\n+++ b/a.c\n@@ -0,0 +1 @@\n+again\n");
     try f.refused(&.{"exists.patch"}, error.FileExists, "exists.patch: a.c is in the tree already, and the patch makes it");
@@ -165,7 +166,7 @@ test "a fault while the tree is copied or written is returned, never a tree that
         var diagnostic: tree.Diagnostic = .{};
         if (f.make(fio.io(), &.{"0001.patch"}, &diagnostic)) |_| {
             // A fault the run never reached leaves the tree whole and patched.
-            try testing.expectEqual(0, fio.fired().len);
+            try expect.equal(0, fio.fired().len);
             try testing.expectEqualStrings("int f(void) {\n    return 2;\n}\n", try f.read("out/src/lib.c"));
         } else |err| {
             try testing.expect(fio.fired().len != 0);

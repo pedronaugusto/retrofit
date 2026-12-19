@@ -5,6 +5,7 @@
 const std = @import("std");
 const series = @import("../series.zig");
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 
 fn read(text: []const u8) !series.Patch {
     var diagnostic: series.Diagnostic = .{};
@@ -15,7 +16,7 @@ fn refused(text: []const u8, expected: series.Error, message: []const u8) !void 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var diagnostic: series.Diagnostic = .{};
-    try testing.expectError(expected, series.read(arena.allocator(), .init(text), &diagnostic));
+    try expect.failure(expected, series.read(arena.allocator(), .init(text), &diagnostic));
     if (std.mem.find(u8, diagnostic.message, message) == null) {
         std.debug.print("message: {s}\n", .{diagnostic.message});
         return error.TestUnexpectedResult;
@@ -55,12 +56,12 @@ pub const mail =
 test "a mail as git format-patch writes one is its diff's changes; its message and signature are not" {
     var patch = try read(mail);
     defer patch.deinit();
-    try testing.expectEqual(1, patch.changes.len);
+    try expect.equal(1, patch.changes.len);
     const change = patch.changes[0];
-    try testing.expectEqual(series.Change.Kind.modify, change.kind);
+    try expect.equal(series.Change.Kind.modify, change.kind);
     try testing.expectEqualStrings("lib.c", change.from.?.bytes);
     try testing.expectEqualStrings("lib.c", change.to.?.bytes);
-    try testing.expectEqual(1, change.file.hunks.len);
+    try expect.equal(1, change.file.hunks.len);
 }
 
 test "git's headers: a created, a deleted and an empty created file, a rename with and without hunks, a copy" {
@@ -112,12 +113,12 @@ test "git's headers: a created, a deleted and an empty created file, a rename wi
         .{ .rename, "c.c", "d/c.c", 1 },
         .{ .copy, "e.c", "f.c", 0 },
     };
-    try testing.expectEqual(expected.len, patch.changes.len);
+    try expect.equal(expected.len, patch.changes.len);
     for (expected, patch.changes) |want, change| {
-        try testing.expectEqual(want[0], change.kind);
-        if (want[1]) |from| try testing.expectEqualStrings(from, change.from.?.bytes) else try testing.expectEqual(null, change.from);
-        if (want[2]) |to| try testing.expectEqualStrings(to, change.to.?.bytes) else try testing.expectEqual(null, change.to);
-        try testing.expectEqual(want[3], change.file.hunks.len);
+        try expect.equal(want[0], change.kind);
+        if (want[1]) |from| try testing.expectEqualStrings(from, change.from.?.bytes) else try expect.equal(null, change.from);
+        if (want[2]) |to| try testing.expectEqualStrings(to, change.to.?.bytes) else try expect.equal(null, change.to);
+        try expect.equal(want[3], change.file.hunks.len);
     }
 }
 

@@ -8,6 +8,7 @@ const shakedown = @import("shakedown");
 const tree = @import("../tree.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 const words = [_][]const u8{ "a", "bb", "c c", "", "int f(void);" };
@@ -123,7 +124,7 @@ test "a series makes exactly the tree it says; one byte changed under a hunk ref
             var diagnostic: tree.Diagnostic = .{};
             const made = tree.make(io, a, upstream, out, &.{patch_path}, &diagnostic);
             if (tampered) {
-                try testing.expectError(error.HunkFailed, made);
+                try expect.failure(error.HunkFailed, made);
                 return;
             }
             made catch |err| {
@@ -133,7 +134,7 @@ test "a series makes exactly the tree it says; one byte changed under a hunk ref
             for (0..files) |k| {
                 const name = try std.mem.print(try a.alloc(u8, 16), "f{d}.txt", .{k});
                 switch (changes[k]) {
-                    .delete => try testing.expectError(error.FileNotFound, out.access(io, name, .{})),
+                    .delete => try expect.failure(error.FileNotFound, out.access(io, name, .{})),
                     .keep, .modify => {
                         const want = try joined(a, if (changes[k] == .keep) olds[k].slice() else news[k].slice());
                         const got = try out.readFileAlloc(io, name, a, .limited(1 << 16));
