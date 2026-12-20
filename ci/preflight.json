@@ -1,4 +1,5 @@
 {
+  "site": {"description": "Apply a package's own patches over a hash-pinned upstream, exactly, from build.zig", "category": "development", "license": "MIT"},
   "sources": [
     "src"
   ],
