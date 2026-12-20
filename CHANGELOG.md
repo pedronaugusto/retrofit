@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Development on preflight 0.21.1, the workflow generated for it.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added
