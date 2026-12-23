@@ -97,7 +97,7 @@ fn applyChange(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, change: se
             return refuse(gpa, diagnostic, error.HunkFailed, "{s}: {s}: hunk {d} `@@ -{d},{d} +{d},{d} @@` does not apply at line {d}: {s}", .{ name, change.path(), at + 1, hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, hunk.old_start, try mismatch(gpa, base, hunk) });
         },
         error.InputTooLarge => return refuse(gpa, diagnostic, error.HunkFailed, "{s}: {s}: the file is too large to apply to", .{ name, change.path() }),
-        error.OutOfMemory, error.WriteFailed, error.InvalidResults => |e| return e,
+        error.OutOfMemory, error.WriteFailed, error.InvalidResults, error.Canceled => |e| return e,
     };
     const result = out.written();
     switch (change.kind) {
