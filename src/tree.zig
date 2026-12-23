@@ -97,7 +97,7 @@ fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []
 /// What `change` writes, from the tree in `dir`, which it leaves as it is. The result is
 /// `arena`'s.
 fn resultOf(io: Io, gpa: Allocator, arena: Allocator, dir: Io.Dir, name: []const u8, change: series.Change, diagnostic: *Diagnostic) Error!Result {
-    var permissions: Io.File.Permissions = .default_file;
+    var permissions: Io.File.Permissions = if (change.executable) .executable_file else .default_file;
     var base: []const u8 = "";
     defer gpa.free(base);
     if (change.from) |from| {

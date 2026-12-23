@@ -15,7 +15,7 @@
 - A hunk with no context and nothing removed is refused where the file does not reach the line it names, and one that fills an empty file where the file is no longer empty.
 - A refused hunk's message says when the file goes on past the end the patch expects, and when a line differs in its newline alone.
 - Every change of a patch reads the tree as it was before the patch, as git writes them: a copy of a file the same patch changes is of the file's earlier text, and two files can change names with each other.
-- An upstream whose files are read-only is patched. A changed, renamed or copied file keeps its permissions.
+- An upstream whose files are read-only is patched. A changed, renamed or copied file keeps its permissions, and one created with mode 100755 is executable.
 - A rename that changes only the case of a name applies on a file system that does not tell the two apart.
 
 ## [0.1.1] - 2026-12-20

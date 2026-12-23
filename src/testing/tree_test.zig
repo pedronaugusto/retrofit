@@ -274,6 +274,53 @@ test "a read-only upstream is patched, and a changed file keeps its permissions"
     try expect.equal(0o500, try f.ownerMode("out/configure"));
 }
 
+test "a file created with an executable's mode is executable, and one renamed or copied is as its source is" {
+    if (comptime !Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/configure", "one\n");
+    try f.write("upstream/plain.c", "one\n");
+    try f.tmp.dir.setFilePermissions(testing.io, "upstream/configure", .fromMode(0o755), .{});
+    try f.write("patches/0001.patch",
+        \\diff --git a/gen.sh b/gen.sh
+        \\new file mode 100755
+        \\--- /dev/null
+        \\+++ b/gen.sh
+        \\@@ -0,0 +1 @@
+        \\+gen
+        \\diff --git a/empty.sh b/empty.sh
+        \\new file mode 100755
+        \\diff --git a/new.c b/new.c
+        \\new file mode 100644
+        \\--- /dev/null
+        \\+++ b/new.c
+        \\@@ -0,0 +1 @@
+        \\+new
+        \\diff --git a/configure b/copied
+        \\similarity index 100%
+        \\copy from configure
+        \\copy to copied
+        \\diff --git a/configure b/moved
+        \\similarity index 50%
+        \\rename from configure
+        \\rename to moved
+        \\--- a/configure
+        \\+++ b/moved
+        \\@@ -1 +1 @@
+        \\-one
+        \\+two
+        \\diff --git a/plain.c b/plain2.c
+        \\similarity index 100%
+        \\rename from plain.c
+        \\rename to plain2.c
+        \\
+    );
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{"0001.patch"}, &diagnostic);
+    for ([_][]const u8{ "out/gen.sh", "out/empty.sh", "out/copied", "out/moved" }) |path| try expect.equal(0o700, try f.ownerMode(path));
+    for ([_][]const u8{ "out/new.c", "out/plain2.c" }) |path| try expect.equal(0o600, try f.ownerMode(path));
+}
+
 test "a fault while the tree is copied or written is returned, never a tree that is not the upstream's" {
     var f: Fixture = try .init();
     defer f.deinit();

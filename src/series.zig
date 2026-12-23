@@ -67,6 +67,9 @@ pub const Change = struct {
     from: ?Path,
     /// The path written: null for a deleted file.
     to: ?Path,
+    /// Whether a created file is executable. A file written from another keeps that one's
+    /// permissions.
+    executable: bool = false,
     /// The hunks, as parallax read them; none for a rename or copy with no change of text,
     /// or an empty created file.
     file: parallax.patch.File,
@@ -178,6 +181,7 @@ fn cutLine(text: []const u8) struct { []const u8, []const u8 } {
 fn changeOf(r: Reading, file: parallax.patch.File) Error!?Change {
     var git: ?[]const u8 = null;
     var created = false;
+    var executable = false;
     var deleted = false;
     var renamed: [2]?Path = .{ null, null };
     var copied: [2]?Path = .{ null, null };
@@ -192,7 +196,7 @@ fn changeOf(r: Reading, file: parallax.patch.File) Error!?Change {
         } else if (startsWith(line, "old mode ") or startsWith(line, "new mode ")) {
             return refuse(r, error.ModeChange, "{s}: `{s}`: a mode change is not applied", .{ git.?, line });
         } else if (startsWith(line, "new file mode ")) {
-            try regular(r, git.?, line["new file mode ".len..]);
+            executable = try regular(r, git.?, line["new file mode ".len..]);
             created = true;
         } else if (startsWith(line, "deleted file mode ")) {
             deleted = true;
@@ -228,21 +232,23 @@ fn changeOf(r: Reading, file: parallax.patch.File) Error!?Change {
         // No `---`: a git header alone (an empty file created or deleted), or text that is no change.
         const line = git orelse return null;
         const name = try gitName(r, line);
-        if (created and !deleted) return .{ .kind = .create, .from = null, .to = name, .file = file };
+        if (created and !deleted) return .{ .kind = .create, .from = null, .to = name, .executable = executable, .file = file };
         if (deleted and !created) return .{ .kind = .delete, .from = name, .to = null, .file = file };
         return refuse(r, error.InconsistentNames, "{s}: a header that changes nothing a hunk carries", .{line});
     }
     if (old == null and new == null) return refuse(r, error.InconsistentNames, "/dev/null becomes /dev/null", .{});
-    if (old == null) return .{ .kind = .create, .from = null, .to = new, .file = file };
+    if (old == null) return .{ .kind = .create, .from = null, .to = new, .executable = executable, .file = file };
     if (new == null) return .{ .kind = .delete, .from = old, .to = null, .file = file };
     if (!same(old, new.?)) return refuse(r, error.InconsistentNames, "`---` names {s} and `+++` {s}, with no rename", .{ old.?.bytes, new.?.bytes });
     if (created or deleted) return refuse(r, error.InconsistentNames, "{s}: created or deleted, yet both names are files", .{git.?});
     return .{ .kind = .modify, .from = old, .to = new, .file = file };
 }
 
-/// A created file's mode: a regular file, executable or not; a link or a submodule is refused.
-fn regular(r: Reading, git: []const u8, mode: []const u8) Error!void {
-    if (std.mem.eql(u8, mode, "100644") or std.mem.eql(u8, mode, "100755")) return;
+/// Whether a created file's mode is an executable's. It is a regular file's; a link or a
+/// submodule is refused.
+fn regular(r: Reading, git: []const u8, mode: []const u8) Error!bool {
+    if (std.mem.eql(u8, mode, "100644")) return false;
+    if (std.mem.eql(u8, mode, "100755")) return true;
     return refuse(r, error.ModeChange, "{s}: mode {s} is no regular file's", .{ git, mode });
 }
 
