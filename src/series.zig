@@ -27,7 +27,8 @@ pub const Error = error{
     PatchTooLarge,
     /// No file is changed: the text holds no diff.
     NoChange,
-    /// A hunk's lines do not add up to its `@@` counts, or a line in it is no hunk line.
+    /// A hunk's lines do not add up to its `@@` counts, a line in it is no hunk line, or
+    /// `---` and `+++` name a file and no hunk follows them.
     MalformedHunk,
     /// A `GIT binary patch` or `Binary files … differ`: only text hunks are applied.
     BinaryChange,
@@ -39,7 +40,7 @@ pub const Error = error{
     /// A quoted path (`"a/x\tb"`): git quotes a name it cannot write plainly.
     QuotedPath,
     /// The names of a change disagree: `---` and `+++` name different files with no rename,
-    /// or a section names no file at all.
+    /// or a section or a hunk names no file at all.
     InconsistentNames,
 };
 
@@ -111,6 +112,7 @@ fn readChanges(r: Reading, text: []const u8) Error!Patch {
         },
     };
     errdefer parsed.deinit();
+    try checkTails(r, text);
     if (parsed.files.len > limits.files) return refuse(r, error.PatchTooLarge, "{d} files, above the {d} a patch may change", .{ parsed.files.len, limits.files });
     var changes: std.ArrayList(Change) = .empty;
     const arena = parsed.arena.allocator();
@@ -120,6 +122,44 @@ fn readChanges(r: Reading, text: []const u8) Error!Patch {
     }
     if (changes.items.len == 0) return refuse(r, error.NoChange, "no file is changed: a patch is a diff, as git diff or git format-patch writes one", .{});
     return .{ .changes = changes.items, .parsed = parsed };
+}
+
+/// Refuses a hunk line past the lines its hunk counts. parallax ends a hunk where its counts
+/// are met, as GNU patch does, and keeps what follows as text before the next file: between a
+/// hunk and the next file or the mail's signature, a line that begins as a hunk's does is one
+/// the counts left out.
+fn checkTails(r: Reading, text: []const u8) Error!void {
+    var rest = text;
+    var number: u64 = 1;
+    var after_hunk = false;
+    while (rest.len != 0) {
+        if (startsWith(rest, "@@ -")) {
+            const hunk = parallax.patch.scanHunk(rest, .{ .dialect = .gnu }) catch |err| return refuse(r, error.MalformedHunk, "line {d}: {t}", .{ number, err });
+            rest = rest[hunk.consumed..];
+            number += hunk.lines;
+            after_hunk = true;
+            continue;
+        }
+        const line, const next = cutLine(rest);
+        if (startsWith(line, "--- ") and startsWith(next, "+++ ")) {
+            rest = cutLine(next)[1];
+            number += 2;
+            after_hunk = false;
+            continue;
+        }
+        if (startsWith(line, "diff ") or startsWith(line, "From ") or std.mem.eql(u8, std.mem.trimEnd(u8, line, " \r"), "--")) {
+            after_hunk = false;
+        } else if (after_hunk and line.len != 0 and std.mem.findScalar(u8, " \t+-", line[0]) != null) {
+            return refuse(r, error.MalformedHunk, "line {d}: `{s}` is past the lines its hunk's `@@` counts", .{ number, line });
+        }
+        rest = next;
+        number += 1;
+    }
+}
+
+/// The first line of `text`, without its newline, and what follows it.
+fn cutLine(text: []const u8) struct { []const u8, []const u8 } {
+    return std.mem.cutScalar(u8, text, '\n') orelse .{ text, "" };
 }
 
 /// The change one of parallax's sections makes, or null for text that is no file's change
@@ -154,6 +194,13 @@ fn changeOf(r: Reading, file: parallax.patch.File) Error!?Change {
         } else if (startsWith(line, "copy to ")) {
             copied[1] = try inside(r, line["copy to ".len..]);
         }
+    }
+    // git writes a file's names and its hunks together, or neither.
+    if (file.old_name) |name| {
+        if (file.hunks.len == 0) return refuse(r, error.MalformedHunk, "`--- {s}` with no hunk after its names", .{name});
+    } else if (file.hunks.len != 0) {
+        const hunk = file.hunks[0];
+        return refuse(r, error.InconsistentNames, "hunk `@@ -{d},{d} +{d},{d} @@` with no `---` and `+++` before it: it names no file", .{ hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len });
     }
     const old = if (file.old_name) |name| try named(r, name, "a/") else null;
     const new = if (file.new_name) |name| try named(r, name, "b/") else null;

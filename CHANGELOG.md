@@ -6,6 +6,7 @@
 
 - A file added to the patches directory, renamed or removed configures the build again, so the series applied is always the directory's; a directory that could not be read is looked for again by the next build.
 - Every file of the upstream is an input of the step, by its content: an upstream edited in place (a path dependency, a `--fork` checkout) is patched again, and a patch that no longer applies to it fails the build.
+- A patch whose hunk holds more lines than its `@@` counts is refused, naming the line, and so are a hunk that follows no file's `---` and `+++` and a `---` and `+++` with no hunk: every hunk a patch holds is applied, or the build fails.
 
 ## [0.1.1] - 2026-12-20
 

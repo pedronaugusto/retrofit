@@ -142,5 +142,31 @@ test "binary and mode changes, paths out of the tree, quoted and mismatched name
     try refused("--- a/x\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n", error.InconsistentNames, "`---` names x and `+++` y, with no rename");
     try refused("--- x\n+++ x\n@@ -1 +1 @@\n-a\n+b\n", error.InconsistentNames, "`x` is not `a/…`");
     try refused("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n", error.MalformedHunk, "line ");
+    try refused("--- a/x\n+++ b/x\n", error.MalformedHunk, "`--- a/x` with no hunk");
     try refused("just words\n", error.NoChange, "no file is changed");
+}
+
+test "a hunk with more lines than it counts is refused, and so is one that follows no file's names" {
+    const names = "diff --git a/x.c b/x.c\n--- a/x.c\n+++ b/x.c\n";
+    const first = "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
+    const second = "@@ -20,3 +20,3 @@\n t\n-u\n+U\n v\n";
+    try refused(names ++ first ++ "+extra\n" ++ second, error.MalformedHunk, "line 9: `+extra` is past the lines its hunk's `@@` counts");
+    // At the patch's end, before the signature, and past an empty line.
+    try refused(names ++ first ++ second ++ "-extra\n", error.MalformedHunk, "line 14: `-extra`");
+    try refused(names ++ first ++ " extra\n-- \n2.43.0\n\n", error.MalformedHunk, "line 9: ` extra`");
+    try refused(names ++ first ++ "\n+extra\n", error.MalformedHunk, "line 10: `+extra`");
+    // A header that is no `@@ -` leaves its lines uncounted.
+    try refused(names ++ first ++ "@@@ -20,3 +20,3 @@\n t\n-u\n+U\n v\n", error.MalformedHunk, "line 10: ` t`");
+    try refused(names ++ first ++ "\n" ++ second, error.InconsistentNames, "hunk `@@ -20,3 +20,3 @@` with no `---` and `+++` before it");
+    try refused("diff --git a/x.c b/x.c\nnew file mode 100644\n@@ -0,0 +1 @@\n+a\n", error.InconsistentNames, "it names no file");
+
+    // Two files with no `diff --git` between them, and mails one after the other.
+    for ([_][]const u8{
+        "--- a/x.c\n+++ b/x.c\n" ++ first ++ "--- a/y.c\n+++ b/y.c\n" ++ first ++ second,
+        mail ++ "From 2222222222222222222222222222222222222222 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] y\n\n---\n y.c | 2 +-\n\ndiff --git a/y.c b/y.c\n--- a/y.c\n+++ b/y.c\n" ++ first,
+    }) |text| {
+        var patch = try read(text);
+        defer patch.deinit();
+        try expect.equal(2, patch.changes.len);
+    }
 }
