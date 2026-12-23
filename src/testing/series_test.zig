@@ -142,6 +142,8 @@ test "binary and mode changes, paths out of the tree, quoted and mismatched name
     try refused("--- a/x\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n", error.InconsistentNames, "`---` names x and `+++` y, with no rename");
     try refused("--- x\n+++ x\n@@ -1 +1 @@\n-a\n+b\n", error.InconsistentNames, "`x` is not `a/…`");
     try refused("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n", error.MalformedHunk, "line ");
+    try refused("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-b\n+c\n", error.ChangedTwice, "x is changed twice: a patch holds one commit");
+    try refused("diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n", error.ChangedTwice, "x is changed twice");
     try refused("--- a/x\n+++ b/x\n", error.MalformedHunk, "`--- a/x` with no hunk");
     try refused("just words\n", error.NoChange, "no file is changed");
 }

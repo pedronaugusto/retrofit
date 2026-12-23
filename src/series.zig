@@ -42,6 +42,9 @@ pub const Error = error{
     /// The names of a change disagree: `---` and `+++` name different files with no rename,
     /// or a section or a hunk names no file at all.
     InconsistentNames,
+    /// Two changes modify, rename or delete one file: a patch is one commit's, which changes a
+    /// file once.
+    ChangedTwice,
 };
 
 /// Why a patch was refused, for the build to print: the message names what was read.
@@ -60,7 +63,7 @@ pub const Path = struct {
 /// One file's change.
 pub const Change = struct {
     kind: Kind,
-    /// The path read: null for a created file.
+    /// The path read, in the tree as it was before the patch: null for a created file.
     from: ?Path,
     /// The path written: null for a deleted file.
     to: ?Path,
@@ -116,8 +119,16 @@ fn readChanges(r: Reading, text: []const u8) Error!Patch {
     if (parsed.files.len > limits.files) return refuse(r, error.PatchTooLarge, "{d} files, above the {d} a patch may change", .{ parsed.files.len, limits.files });
     var changes: std.ArrayList(Change) = .empty;
     const arena = parsed.arena.allocator();
+    var changed: std.StringHashMapUnmanaged(void) = .empty;
     for (parsed.files) |file| {
         const change = (try changeOf(r, file)) orelse continue;
+        switch (change.kind) {
+            .modify, .delete, .rename => {
+                const from = change.from.?.bytes; // safe: only a created file has no name to read
+                if ((try changed.getOrPut(arena, from)).found_existing) return refuse(r, error.ChangedTwice, "{s} is changed twice: a patch holds one commit, as git format-patch writes it", .{from});
+            },
+            .create, .copy => {},
+        }
         try changes.append(arena, change);
     }
     if (changes.items.len == 0) return refuse(r, error.NoChange, "no file is changed: a patch is a diff, as git diff or git format-patch writes one", .{});

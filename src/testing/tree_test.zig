@@ -35,6 +35,11 @@ const Fixture = struct {
         return f.tmp.dir.readFileAlloc(testing.io, path, f.arena.allocator(), .limited(1 << 20));
     }
 
+    /// What the owner of the file at `path` may do with it.
+    fn ownerMode(f: *Fixture, path: []const u8) !u32 {
+        return (try f.tmp.dir.statFile(testing.io, path, .{})).permissions.toMode() & 0o700;
+    }
+
     /// Makes `out` from the upstream and the patches named, in that order.
     fn make(f: *Fixture, io: Io, names: []const []const u8, diagnostic: *tree.Diagnostic) !void {
         const a = f.arena.allocator();
@@ -186,6 +191,87 @@ test "files are created, deleted, renamed and copied; a created file the tree ho
     try f.refused(&.{"missing.patch"}, error.MissingFile, "missing.patch: nowhere.c is not in the tree");
     try f.write("patches/binary.patch", "diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n");
     try f.refused(&.{"binary.patch"}, error.BinaryChange, "binary.patch: Binary files a/x.png and b/x.png differ: a binary change; only text hunks are applied");
+}
+
+test "a patch's changes read the tree as it was before the patch, whatever their order" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/a.c", "one\n");
+    try f.write("upstream/x.c", "x\n");
+    try f.write("upstream/y.c", "y\n");
+    // git writes a file's change before a copy made of what it was, and two files that
+    // change places as two renames.
+    try f.write("patches/0001.patch",
+        \\diff --git a/a.c b/a.c
+        \\--- a/a.c
+        \\+++ b/a.c
+        \\@@ -1 +1 @@
+        \\-one
+        \\+two
+        \\diff --git a/a.c b/c.c
+        \\similarity index 100%
+        \\copy from a.c
+        \\copy to c.c
+        \\diff --git a/a.c b/d.c
+        \\similarity index 50%
+        \\copy from a.c
+        \\copy to d.c
+        \\--- a/a.c
+        \\+++ b/d.c
+        \\@@ -1 +1,2 @@
+        \\ one
+        \\+and more
+        \\diff --git a/y.c b/x.c
+        \\similarity index 100%
+        \\rename from y.c
+        \\rename to x.c
+        \\diff --git a/x.c b/y.c
+        \\similarity index 100%
+        \\rename from x.c
+        \\rename to y.c
+        \\
+    );
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{"0001.patch"}, &diagnostic);
+    try testing.expectEqualStrings("two\n", try f.read("out/a.c"));
+    try testing.expectEqualStrings("one\n", try f.read("out/c.c"));
+    try testing.expectEqualStrings("one\nand more\n", try f.read("out/d.c"));
+    try testing.expectEqualStrings("y\n", try f.read("out/x.c"));
+    try testing.expectEqualStrings("x\n", try f.read("out/y.c"));
+}
+
+test "a rename that changes only the case of a name leaves one file, by its new name" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/Foo.h", "int f(void);\n");
+    try f.write("patches/0001.patch", "diff --git a/Foo.h b/foo.h\nsimilarity index 100%\nrename from Foo.h\nrename to foo.h\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{"0001.patch"}, &diagnostic);
+    try testing.expectEqualStrings("int f(void);\n", try f.read("out/foo.h"));
+    var out = try f.tmp.dir.openDir(testing.io, "out", .{ .iterate = true });
+    defer out.close(testing.io);
+    var entries = out.iterate();
+    try testing.expectEqualStrings("foo.h", (try entries.next(testing.io)).?.name);
+    try testing.expect(try entries.next(testing.io) == null);
+}
+
+test "a read-only upstream is patched, and a changed file keeps its permissions" {
+    if (comptime !Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/lib.c", "one\n");
+    try f.write("upstream/configure", "one\n");
+    try f.tmp.dir.setFilePermissions(testing.io, "upstream/lib.c", .fromMode(0o444), .{});
+    try f.tmp.dir.setFilePermissions(testing.io, "upstream/configure", .fromMode(0o500), .{});
+    try f.write("patches/0001.patch", "--- a/lib.c\n+++ b/lib.c\n@@ -1 +1 @@\n-one\n+two\n--- a/configure\n+++ b/configure\n@@ -1 +1 @@\n-one\n+two\n");
+    // Each patch writes over the one before.
+    try f.write("patches/0002.patch", "--- a/lib.c\n+++ b/lib.c\n@@ -1 +1 @@\n-two\n+three\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{ "0001.patch", "0002.patch" }, &diagnostic);
+    try testing.expectEqualStrings("three\n", try f.read("out/lib.c"));
+    try testing.expectEqualStrings("two\n", try f.read("out/configure"));
+    try expect.equal(0o400, try f.ownerMode("out/lib.c"));
+    try expect.equal(0o500, try f.ownerMode("out/configure"));
 }
 
 test "a fault while the tree is copied or written is returned, never a tree that is not the upstream's" {

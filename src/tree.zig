@@ -43,7 +43,7 @@ pub fn make(io: Io, gpa: Allocator, upstream: Io.Dir, out: Io.Dir, patches: []co
             return err;
         };
         defer patch.deinit();
-        for (patch.changes) |change| try applyChange(io, gpa, out, name, change, diagnostic);
+        try applyPatch(io, gpa, out, name, patch.changes, diagnostic);
     }
 }
 
@@ -66,43 +66,58 @@ fn refuse(gpa: Allocator, diagnostic: *Diagnostic, err: Error, comptime format: 
     return err;
 }
 
-/// Applies one change of the patch `name` to the tree in `dir`.
-fn applyChange(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, change: series.Change, diagnostic: *Diagnostic) Error!void {
-    const base: []u8 = if (change.from) |from| input.file(io, gpa, dir, try native(gpa, from), file_bytes) catch |err| switch (err) {
-        error.FileNotFound => return refuse(gpa, diagnostic, error.MissingFile, "{s}: {s} is not in the tree", .{ name, from.bytes }),
-        else => |e| return e,
-    } else try gpa.alloc(u8, 0);
-    defer gpa.free(base);
-    if (change.to) |to| if (change.kind != .modify) {
-        if (dir.access(io, try native(gpa, to), .{})) |_| {
-            return refuse(gpa, diagnostic, error.FileExists, "{s}: {s} is in the tree already, and the patch makes it", .{ name, to.bytes });
-        } else |err| switch (err) {
-            error.FileNotFound => {},
-            else => |e| return e,
-        }
-    };
+/// What one change writes: its file's text and permissions; no text for a deletion.
+const Result = struct { text: []const u8, permissions: Io.File.Permissions };
+
+/// Applies the changes of the patch `name` to the tree in `dir`. Every change reads the tree
+/// as it was before the patch, as git writes them: a copy is of its source's text before the
+/// patch, whichever of the two comes first. The files changed, moved and deleted then go, and
+/// each result is written as a new file, so the permissions of an old one never stop it.
+fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []const series.Change, diagnostic: *Diagnostic) Error!void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    var applying: Applying = .{ .arena = arena_state.allocator(), .base = .{ .text = base } };
-    try applying.out.ensureTotalCapacity(applying.arena, base.len);
+    const arena = arena_state.allocator();
+    const results = try arena.alloc(Result, changes.len);
+    for (changes, results) |change, *result| result.* = try resultOf(io, gpa, arena, dir, name, change, diagnostic);
+    for (changes) |change| switch (change.kind) {
+        .modify, .delete, .rename => try dir.deleteFile(io, try native(arena, change.from.?)), // safe: `read` gives these a name to read
+        .create, .copy => {},
+    };
+    for (changes, results) |change, result| {
+        const to = change.to orelse continue;
+        const path = try native(arena, to);
+        if (std.Io.Dir.path.dirname(path)) |parent| try dir.createDirPath(io, parent);
+        dir.writeFile(io, .{ .sub_path = path, .data = result.text, .flags = .{ .exclusive = true, .permissions = result.permissions } }) catch |err| switch (err) {
+            error.PathAlreadyExists => return refuse(gpa, diagnostic, error.FileExists, "{s}: {s} is in the tree already, and the patch makes it", .{ name, to.bytes }),
+            else => |e| return e,
+        };
+    }
+}
+
+/// What `change` writes, from the tree in `dir`, which it leaves as it is. The result is
+/// `arena`'s.
+fn resultOf(io: Io, gpa: Allocator, arena: Allocator, dir: Io.Dir, name: []const u8, change: series.Change, diagnostic: *Diagnostic) Error!Result {
+    var permissions: Io.File.Permissions = .default_file;
+    var base: []const u8 = "";
+    defer gpa.free(base);
+    if (change.from) |from| {
+        const path = try native(arena, from);
+        base = input.file(io, gpa, dir, path, file_bytes) catch |err| switch (err) {
+            error.FileNotFound => return refuse(gpa, diagnostic, error.MissingFile, "{s}: {s} is not in the tree", .{ name, from.bytes }),
+            else => |e| return e,
+        };
+        permissions = (try dir.statFile(io, path, .{})).permissions;
+    }
+    var applying: Applying = .{ .arena = arena, .base = .{ .text = base } };
+    try applying.out.ensureTotalCapacity(arena, base.len);
     for (change.file.hunks, 1..) |hunk, number| {
         const why = try applying.place(hunk) orelse continue;
         return refuse(gpa, diagnostic, error.HunkFailed, "{s}: {s}: hunk {d} `@@ -{d},{d} +{d},{d} @@` does not apply at line {d}: {s}", .{ name, change.path(), number, hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, hunk.old_start, why });
     }
-    try applying.out.appendSlice(applying.arena, applying.base.text);
-    const result = applying.out.items;
-    switch (change.kind) {
-        .delete => {
-            if (result.len != 0) return refuse(gpa, diagnostic, error.DeletionLeavesContent, "{s}: deletes {s} but leaves {d} bytes of it", .{ name, change.from.?.bytes, result.len });
-            try dir.deleteFile(io, try native(gpa, change.from.?));
-            return;
-        },
-        .modify, .create, .rename, .copy => {},
-    }
-    const to = try native(gpa, change.to.?);
-    if (std.Io.Dir.path.dirname(to)) |parent| try dir.createDirPath(io, parent);
-    try dir.writeFile(io, .{ .sub_path = to, .data = result });
-    if (change.kind == .rename) try dir.deleteFile(io, try native(gpa, change.from.?));
+    try applying.out.appendSlice(arena, applying.base.text);
+    const text = applying.out.items;
+    if (change.kind == .delete and text.len != 0) return refuse(gpa, diagnostic, error.DeletionLeavesContent, "{s}: deletes {s} but leaves {d} bytes of it", .{ name, change.path(), text.len });
+    return .{ .text = text, .permissions = permissions };
 }
 
 /// What is left of a text, read a line at a time.

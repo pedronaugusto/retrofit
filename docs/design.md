@@ -32,6 +32,11 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   host. Its inputs are the upstream's files, walked when the build is
   configured, and each patch as a file argument, so a changed patch or an
   upstream edited in place reruns the step and nothing else does.
+- **A patch is one commit's.** Every change in it reads the tree as it was
+  before the patch, as git's format means it, so a copy of a file the patch
+  also changes is of the earlier text. All results are computed, then the files
+  changed, moved or deleted are removed, then each result is written as a new
+  file. A patch that changes one file twice is refused.
 - **What a patch may do.** Modify, create and delete files. A rename or copy
   writes the new path with its hunks applied (and, for a rename, deletes the
   old one). A mode change, a binary change, a link and a path out of the tree
