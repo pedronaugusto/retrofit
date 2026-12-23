@@ -51,13 +51,15 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   what it does not apply, and any hunk line or hunk parallax's GNU reading
   leaves out of a file's hunks. A patch enters as `aegis.input.Untrusted`; limits:
   64 MiB a patch, 65536 files, 4096-byte paths of at most 256 components.
-- `src/tree.zig`: the upstream copied whole, then each patch applied to the copy
+- `src/tree.zig`: the upstream copied whole, its links as links when their
+  targets are inside the tree, then each patch applied to the copy
   in order. Each hunk is matched where it says and nowhere else, so nothing
   searches for one: `parallax.patch.apply` looks for a hunk as GNU patch does,
   which holds one with less context after its change than before it to the
-  file's end. git's rule is retrofit's: only one with none left is. A file a patch changes is read up to 1 GiB.
+  file's end. git's rule is retrofit's: only one with none left is. A file a
+  patch changes is read up to 1 GiB.
 - `src/input.zig`: the one input seam; the patches and the upstream's files are
-  read whole under their limits there.
+  read whole under their limits there, and the targets of its links.
 - `src/main.zig`: the program the Run step runs.
 
 ## Tests
@@ -68,6 +70,7 @@ cache (`test/rebuild.zig`), apply series to trees on shakedown's `FaultIo`
 (a fault while copying or writing is returned, never a tree that is not the
 upstream's), refuse moved hunks and changed context, keep a CRLF upstream's
 carriage returns as bytes, refuse binary and mode changes and paths out of the
-tree, fuzz the patch reader, and hold a property over generated series: changes
+tree, copy the upstream's links and refuse one out of the tree, fuzz the patch
+reader, and hold a property over generated series: changes
 made exactly, every other file the upstream's, and one byte of the upstream
 changed under a hunk refusing it.

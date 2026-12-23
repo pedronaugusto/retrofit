@@ -17,6 +17,7 @@
 - Every change of a patch reads the tree as it was before the patch, as git writes them: a copy of a file the same patch changes is of the file's earlier text, and two files can change names with each other.
 - An upstream whose files are read-only is patched. A changed, renamed or copied file keeps its permissions, and one created with mode 100755 is executable.
 - A rename that changes only the case of a name applies on a file system that does not tell the two apart.
+- An upstream may hold links: each is copied as a link when its target is inside the tree, and one out of the tree is refused by name. A file system that lists entries without their kind is asked for it.
 
 ## [0.1.1] - 2026-12-20
 

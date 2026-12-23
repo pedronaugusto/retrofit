@@ -58,6 +58,9 @@ A created file is executable when the patch says so, and any other keeps the per
 of the file it is written from. A mode change, a binary change, a link and a path out of
 the tree are refused by name.
 
+The upstream's files, directories and links are copied as they are. A link whose target is
+outside the tree is refused by name, and so is any other entry (a device, a socket).
+
 ## Stability
 
 retrofit is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor release

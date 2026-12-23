@@ -14,7 +14,8 @@ const Io = std.Io;
 pub const file_bytes: aegis.units.Bytes(u64) = .fromRaw(1 << 30);
 
 pub const Error = series.Error || error{
-    /// An entry of the upstream that is neither a file nor a directory (a link, a device).
+    /// An entry of the upstream that is no file, directory or link inside the tree (a device,
+    /// a link out of it), or one a patch changes that is no file.
     UnsupportedEntry,
     /// A change reads a file the tree does not hold.
     MissingFile,
@@ -24,12 +25,12 @@ pub const Error = series.Error || error{
     HunkFailed,
     /// A deletion leaves lines of the file.
     DeletionLeavesContent,
-} || Io.Dir.OpenError || Io.Dir.CreateDirPathError || Io.Dir.CopyFileError || Io.Dir.DeleteFileError || Io.Dir.DeleteTreeError || Io.Dir.WriteFileError || aegis.own.ReadFileError;
+} || Io.Dir.OpenError || Io.Dir.CreateDirPathError || Io.Dir.CopyFileError || Io.Dir.ReadLinkError || Io.Dir.SymLinkError || Io.Dir.StatFileError || Io.Dir.DeleteFileError || Io.Dir.DeleteTreeError || Io.Dir.WriteFileError || aegis.own.ReadFileError;
 
 /// Why the tree could not be made: the message names the patch, the file and the hunk.
 pub const Diagnostic = struct { message: []const u8 = "" };
 
-/// Copies `upstream`'s tree into `out` (made empty first) and applies `patches`, each a
+/// Copies `upstream`'s tree into `out`, which is empty, and applies `patches`, each a
 /// path to a patch, in the order given.
 pub fn make(io: Io, gpa: Allocator, upstream: Io.Dir, out: Io.Dir, patches: []const []const u8, diagnostic: *Diagnostic) Error!void {
     try copy(io, gpa, upstream, out, diagnostic);
@@ -47,18 +48,59 @@ pub fn make(io: Io, gpa: Allocator, upstream: Io.Dir, out: Io.Dir, patches: []co
     }
 }
 
-/// Copies every file and directory of `from` into `to`, which it empties first.
+/// Copies every file, directory and link of `from` into `to`, which is empty. A link is
+/// copied as one.
 pub fn copy(io: Io, gpa: Allocator, from: Io.Dir, to: Io.Dir, diagnostic: *Diagnostic) Error!void {
-    var walker = try from.walk(gpa);
+    var walker = try from.walkSelectively(gpa);
     defer walker.deinit();
-    while (try walker.next(io)) |entry| switch (entry.kind) {
-        .directory => try to.createDirPath(io, entry.path),
-        .file => try from.copyFile(entry.path, to, entry.path, io, .{}),
-        else => {
-            diagnostic.message = gpa.print("{s} in the upstream is a {t}: only files and directories are copied", .{ entry.path, entry.kind }) catch "";
-            return error.UnsupportedEntry;
-        },
+    while (try walker.next(io)) |found| {
+        var entry = found;
+        // Some file systems list an entry without its kind.
+        if (entry.kind == .unknown) entry.kind = (try entry.dir.statFile(io, entry.basename, .{ .follow_symlinks = false })).kind;
+        switch (entry.kind) {
+            .directory => {
+                try to.createDirPath(io, entry.path);
+                try walker.enter(io, entry);
+            },
+            .file => try from.copyFile(entry.path, to, entry.path, io, .{}),
+            .sym_link => try copyLink(io, gpa, to, entry, diagnostic),
+            else => return refuse(gpa, diagnostic, error.UnsupportedEntry, "{s} in the upstream is a {t}: only files, directories and links are copied", .{ entry.path, entry.kind }),
+        }
+    }
+}
+
+/// Makes the link `entry` again in `to`, its target as it is written, when that is inside the
+/// tree.
+fn copyLink(io: Io, gpa: Allocator, to: Io.Dir, entry: Io.Dir.Walker.Entry, diagnostic: *Diagnostic) Error!void {
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const target = try input.link(io, entry.dir, entry.basename, &buffer);
+    if (!staysInside(entry.depth() - 1, target)) return refuse(gpa, diagnostic, error.UnsupportedEntry, "{s} in the upstream links to {s}: a link is copied when its target is inside the tree", .{ entry.path, target });
+    // Windows tells a link to a directory from one to a file. A link to nothing is a file's.
+    const is_directory = if (entry.dir.statFile(io, entry.basename, .{})) |stat| stat.kind == .directory else |err| switch (err) {
+        error.FileNotFound, error.NotDir, error.SymLinkLoop => false,
+        else => |e| return e,
     };
+    try to.symLink(io, target, entry.path, .{ .is_directory = is_directory });
+}
+
+/// Whether the target of a link `depth` directories down is inside the tree: relative, and
+/// climbing at most to the tree's root before it goes down. One that climbs after it has gone
+/// down is refused, as a directory it goes through may itself be a link.
+fn staysInside(depth: usize, target: []const u8) bool {
+    if (target.len == 0 or std.Io.Dir.path.isAbsolute(target)) return false;
+    var climbed: usize = 0;
+    var descended = false;
+    var steps = std.mem.tokenizeAny(u8, target, "/" ++ std.Io.Dir.path.sep_str);
+    while (steps.next()) |step| {
+        if (std.mem.eql(u8, step, ".")) continue;
+        if (!std.mem.eql(u8, step, "..")) {
+            descended = true;
+            continue;
+        }
+        climbed += 1;
+        if (descended or climbed > depth) return false;
+    }
+    return true;
 }
 
 fn refuse(gpa: Allocator, diagnostic: *Diagnostic, err: Error, comptime format: []const u8, args: anytype) Error {
@@ -102,11 +144,13 @@ fn resultOf(io: Io, gpa: Allocator, arena: Allocator, dir: Io.Dir, name: []const
     defer gpa.free(base);
     if (change.from) |from| {
         const path = try native(arena, from);
-        base = input.file(io, gpa, dir, path, file_bytes) catch |err| switch (err) {
+        const stat = dir.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
             error.FileNotFound => return refuse(gpa, diagnostic, error.MissingFile, "{s}: {s} is not in the tree", .{ name, from.bytes }),
             else => |e| return e,
         };
-        permissions = (try dir.statFile(io, path, .{})).permissions;
+        if (stat.kind != .file) return refuse(gpa, diagnostic, error.UnsupportedEntry, "{s}: {s} is a {t} in the tree: only files are changed", .{ name, from.bytes, stat.kind });
+        base = try input.file(io, gpa, dir, path, file_bytes);
+        permissions = stat.permissions;
     }
     var applying: Applying = .{ .arena = arena, .base = .{ .text = base } };
     try applying.out.ensureTotalCapacity(arena, base.len);

@@ -2,6 +2,7 @@
 //! for byte, and every refusal naming the patch, the file and the hunk.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const shakedown = @import("shakedown");
 const tree = @import("../tree.zig");
 const testing = std.testing;
@@ -319,6 +320,42 @@ test "a file created with an executable's mode is executable, and one renamed or
     try f.make(testing.io, &.{"0001.patch"}, &diagnostic);
     for ([_][]const u8{ "out/gen.sh", "out/empty.sh", "out/copied", "out/moved" }) |path| try expect.equal(0o700, try f.ownerMode(path));
     for ([_][]const u8{ "out/new.c", "out/plain2.c" }) |path| try expect.equal(0o600, try f.ownerMode(path));
+}
+
+test "the upstream's links are copied as links; one out of the tree and a patch that changes one are refused" {
+    // Windows makes a link only for a privileged user.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/lib.c", "one\n");
+    try f.write("upstream/src/include/lib.h", "int f(void);\n");
+    const links = [_]struct { path: []const u8, target: []const u8 }{
+        .{ .path = "link.c", .target = "lib.c" },
+        .{ .path = "include", .target = "src/include" },
+        .{ .path = "src/up.c", .target = "../lib.c" },
+        .{ .path = "dangling", .target = "./nowhere" },
+    };
+    for (links) |link| try f.tmp.dir.symLink(testing.io, link.target, try f.arena.allocator().print("upstream/{s}", .{link.path}), .{});
+    try f.write("patches/0001.patch", "--- a/lib.c\n+++ b/lib.c\n@@ -1 +1 @@\n-one\n+two\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{"0001.patch"}, &diagnostic);
+    for (links) |link| {
+        var buffer: [64]u8 = undefined;
+        const target = buffer[0..try f.tmp.dir.readLink(testing.io, try f.arena.allocator().print("out/{s}", .{link.path}), &buffer)];
+        try testing.expectEqualStrings(link.target, target);
+    }
+    // A link in the tree reads the tree's file, as the patch leaves it.
+    try testing.expectEqualStrings("two\n", try f.read("out/link.c"));
+    try testing.expectEqualStrings("two\n", try f.read("out/src/up.c"));
+    try testing.expectEqualStrings("int f(void);\n", try f.read("out/include/lib.h"));
+
+    try f.write("patches/link.patch", "diff --git a/link.c b/moved.c\nsimilarity index 100%\nrename from link.c\nrename to moved.c\n");
+    try f.refused(&.{"link.patch"}, error.UnsupportedEntry, "link.patch: link.c is a sym_link in the tree: only files are changed");
+    for ([_][]const u8{ "/etc/hosts", "../../out.c", "include/../../out.c", "../src/../../out.c" }) |target| {
+        try f.tmp.dir.symLink(testing.io, target, "upstream/src/away.c", .{});
+        try f.refused(&.{"0001.patch"}, error.UnsupportedEntry, try f.arena.allocator().print("src/away.c in the upstream links to {s}: a link is copied when its target is inside the tree", .{target}));
+        try f.tmp.dir.deleteFile(testing.io, "upstream/src/away.c");
+    }
 }
 
 test "a fault while the tree is copied or written is returned, never a tree that is not the upstream's" {
