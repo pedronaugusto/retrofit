@@ -22,6 +22,9 @@ pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.L
     const exe = b.addExecutable(.{ .name = "retrofit", .root_module = program(b, self.builder, b.graph.host, .safe) });
     const run = b.addRunArtifact(exe);
     run.addDirectoryArg2(upstream, .{});
+    // An upstream another step makes is named by its content already. One that cannot be
+    // read is the program's to refuse, and the next build looks again.
+    if (upstream != .generated) inputs(b, run, upstream) catch b.graph.poisonCache();
     const tree = run.addOutputDirectoryArg2("patched", .{});
     // Each patch is a file argument, so Zig's cache reruns the step when one changes.
     const names = list(b, patches) catch |err| {
@@ -49,16 +52,35 @@ fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget,
     } });
 }
 
-/// The names in the directory `patches`, in byte order. It is read as the build is
-/// configured, so it is a directory of a package's sources, not a generated one.
+/// Makes every file of `upstream` an input of `run`, and every directory of it one of the
+/// configuration, so a tree edited in place (a path dependency, a fork) is patched again.
+/// A directory argument alone is an input by its path, not by what it holds.
+fn inputs(b: *std.Build, run: *std.Build.Step.Run, upstream: std.Build.LazyPath) !void {
+    const io = b.graph.io;
+    var dir = try open(b, upstream);
+    defer dir.close(io);
+    b.dependOnDirectoryContents(upstream);
+    var walker = try dir.walkSelectively(b.allocator);
+    defer walker.deinit();
+    while (try walker.next(io)) |found| {
+        var entry = found;
+        // Some file systems list an entry without its kind.
+        if (entry.kind == .unknown) entry.kind = (try entry.dir.statFile(io, entry.basename, .{ .follow_symlinks = false })).kind;
+        switch (entry.kind) {
+            .directory => {
+                b.dependOnDirectoryContents(upstream.path(b, entry.path));
+                try walker.enter(io, entry);
+            },
+            .file => run.addFileInput(upstream.path(b, entry.path)),
+            else => {}, // its name is the directory's, declared above
+        }
+    }
+}
+
+/// The names in the directory `patches`, in byte order.
 fn list(b: *std.Build, patches: std.Build.LazyPath) ![]const []const u8 {
     const io = b.graph.io;
-    var dir = switch (patches) {
-        .src_path => |source| try source.owner.root.openDir(io, source.sub_path, .{ .iterate = true }),
-        .dependency => |found| try found.dependency.builder.root.openDir(io, found.sub_path, .{ .iterate = true }),
-        .cwd_relative => |path| try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }),
-        .generated, .relative => return error.NotSourceDirectory,
-    };
+    var dir = try open(b, patches);
     defer dir.close(io);
     var names: std.ArrayList([]const u8) = .empty;
     var entries = dir.iterate();
@@ -69,6 +91,25 @@ fn list(b: *std.Build, patches: std.Build.LazyPath) ![]const []const u8 {
         }
     }.lessThan);
     return names.items;
+}
+
+/// Opens a directory read as the build is configured: one of a package's sources, not a
+/// generated one.
+fn open(b: *std.Build, directory: std.Build.LazyPath) !std.Io.Dir {
+    const io = b.graph.io;
+    const options: std.Io.Dir.OpenOptions = .{ .iterate = true };
+    return switch (directory) {
+        .src_path => |source| source.owner.root.openDir(io, orDot(source.sub_path), options),
+        .dependency => |found| found.dependency.builder.root.openDir(io, orDot(found.sub_path), options),
+        .cwd_relative => |path| std.Io.Dir.cwd().openDir(io, path, options),
+        .relative => |relative| if (relative.base == .cwd) std.Io.Dir.cwd().openDir(io, orDot(relative.sub_path), options) else error.NotSourceDirectory,
+        .generated => error.NotSourceDirectory,
+    };
+}
+
+/// A package's root is the empty path, which no directory opens by.
+fn orDot(path: []const u8) []const u8 {
+    return if (path.len == 0) "." else path;
 }
 
 /// retrofit's development: its tests, a consumer's build through `patched`, and the

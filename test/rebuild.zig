@@ -58,5 +58,12 @@ pub fn main(init: std.process.Init) !void {
     try consumer.write("patches/notes.txt", "why\n");
     try consumer.build("retrofit: notes.txt in the patches directory is no .patch");
     try dir.deleteFile(io, "patches/notes.txt");
+    try consumer.write("patches/0003-add-h.patch", "diff --git a/h.h b/h.h\nnew file mode 100644\n--- /dev/null\n+++ b/h.h\n@@ -0,0 +1 @@\n+int h(void);\n");
     try consumer.build(null);
+    // A file added to the upstream, and one edited in place.
+    try consumer.write("upstream/h.h", "int h(void);\n");
+    try consumer.build("retrofit: 0003-add-h.patch: h.h is in the tree already");
+    try dir.deleteFile(io, "upstream/h.h");
+    try consumer.write("upstream/lib.c", "int f(void) {\n    return 4;\n}\n");
+    try consumer.build("line 2 is `    return 4;`, the patch expects `    return 1;`");
 }

@@ -5,6 +5,7 @@
 ### Fixed
 
 - A file added to the patches directory, renamed or removed configures the build again, so the series applied is always the directory's; a directory that could not be read is looked for again by the next build.
+- Every file of the upstream is an input of the step, by its content: an upstream edited in place (a path dependency, a `--fork` checkout) is patched again, and a patch that no longer applies to it fails the build.
 
 ## [0.1.1] - 2026-12-20
 

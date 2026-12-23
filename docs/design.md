@@ -29,8 +29,9 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   the line that differs.
 - **Zig's Run-step cache, none of retrofit's own.** `patched(b, upstream,
   patches) LazyPath` adds one Run step of retrofit's program, built for the
-  host. Its inputs are the upstream directory and each patch as a file
-  argument, so a changed patch reruns the step and nothing else does.
+  host. Its inputs are the upstream's files, walked when the build is
+  configured, and each patch as a file argument, so a changed patch or an
+  upstream edited in place reruns the step and nothing else does.
 - **What a patch may do.** Modify, create and delete files. A rename or copy
   writes the new path with its hunks applied (and, for a rename, deletes the
   old one). A mode change, a binary change, a link and a path out of the tree

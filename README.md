@@ -22,8 +22,9 @@ pub fn build(b: *std.Build) void {
 ```
 
 `patched(b, upstream, patches)` returns the patched tree as a `LazyPath`. It adds one Run
-step of retrofit's program, built for the build's host. Its inputs are the upstream and
-each patch, so Zig's own cache reruns it when a patch changes, and never otherwise.
+step of retrofit's program, built for the build's host. Its inputs are the upstream's
+files and each patch, so Zig's own cache reruns it when one of them changes (an upstream
+that is a path dependency or a `--fork` checkout, edited in place), and never otherwise.
 
 ## The series
 
