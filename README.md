@@ -23,8 +23,9 @@ pub fn build(b: *std.Build) void {
 
 `patched(b, upstream, patches)` returns the patched tree as a `LazyPath`. It adds one Run
 step of retrofit's program, built for the build's host. Its inputs are the upstream's
-files and each patch, so Zig's own cache reruns it when one of them changes (an upstream
-that is a path dependency or a `--fork` checkout, edited in place), and never otherwise.
+files and links and each patch, so Zig's own cache reruns it when one of them changes (an
+upstream that is a path dependency or a `--fork` checkout, edited in place), and never
+otherwise.
 
 ## The series
 
@@ -32,8 +33,8 @@ Each patch is a mail, as `git format-patch` writes one: a message saying what it
 and why, with its evidence, then the diff. The files' names are the order (`0001-…`,
 `0002-…`), so there is no list to keep. Every file in the directory must be a `.patch`, so
 nothing there is left out unseen, and a file added there is applied by the next build.
-Refresh a series with git: apply it to a checkout of the
-upstream with `git am`, edit, and write it again with `git format-patch`.
+Refresh a series with git: apply it to a checkout of the upstream with `git am`, edit, and
+write it again with `git format-patch`.
 
 Keep each upstream's series in `patches/<key>`, under the key `build.zig.zon` pins it by:
 [bay](https://github.com/pedronaugusto/bay)'s `outdated` counts it there beside the

@@ -4,6 +4,7 @@
 //! declared to Zig's cache.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 
 const Consumer = struct {
@@ -60,6 +61,16 @@ pub fn main(init: std.process.Init) !void {
     try dir.deleteFile(io, "patches/notes.txt");
     try consumer.write("patches/0003-add-h.patch", "diff --git a/h.h b/h.h\nnew file mode 100644\n--- /dev/null\n+++ b/h.h\n@@ -0,0 +1 @@\n+int h(void);\n");
     try consumer.build(null);
+    // A link of the upstream made again with another target. Windows makes a link only for a
+    // privileged user.
+    if (builtin.os.tag != .windows) {
+        try dir.symLink(io, "lib.c", "upstream/link.c", .{});
+        try consumer.build(null);
+        try dir.deleteFile(io, "upstream/link.c");
+        try dir.symLink(io, "../../away.c", "upstream/link.c", .{});
+        try consumer.build("retrofit: link.c in the upstream links to ../../away.c");
+        try dir.deleteFile(io, "upstream/link.c");
+    }
     // A file added to the upstream, and one edited in place.
     try consumer.write("upstream/h.h", "int h(void);\n");
     try consumer.build("retrofit: 0003-add-h.patch: h.h is in the tree already");

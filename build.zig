@@ -52,14 +52,17 @@ fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget,
     } });
 }
 
-/// Makes every file of `upstream` an input of `run`, and every directory of it one of the
-/// configuration, so a tree edited in place (a path dependency, a fork) is patched again.
+/// Makes every file and link of `upstream` an input of `run`, and every directory of it one of
+/// the configuration, so a tree edited in place (a path dependency, a fork) is patched again.
 /// A directory argument alone is an input by its path, not by what it holds.
 fn inputs(b: *std.Build, run: *std.Build.Step.Run, upstream: std.Build.LazyPath) !void {
     const io = b.graph.io;
     var dir = try open(b, upstream);
     defer dir.close(io);
-    b.dependOnDirectoryContents(upstream);
+    // Each directory's path, and whether it holds a link.
+    var directories: std.array_hash_map.String(bool) = .empty;
+    try directories.put(b.allocator, "", false);
+    var links: std.ArrayList(u8) = .empty;
     var walker = try dir.walkSelectively(b.allocator);
     defer walker.deinit();
     while (try walker.next(io)) |found| {
@@ -68,13 +71,27 @@ fn inputs(b: *std.Build, run: *std.Build.Step.Run, upstream: std.Build.LazyPath)
         if (entry.kind == .unknown) entry.kind = (try entry.dir.statFile(io, entry.basename, .{ .follow_symlinks = false })).kind;
         switch (entry.kind) {
             .directory => {
-                b.dependOnDirectoryContents(upstream.path(b, entry.path));
+                try directories.put(b.allocator, b.graph.dupeString(entry.path), false);
                 try walker.enter(io, entry);
             },
             .file => run.addFileInput(upstream.path(b, entry.path)),
-            else => {}, // its name is the directory's, declared above
+            .sym_link => {
+                var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+                const target = buffer[0..try entry.dir.readLink(io, entry.basename, &buffer)];
+                try links.print(b.allocator, "{s}\x00{s}\x00", .{ entry.path, target });
+                try directories.put(b.allocator, std.Io.Dir.path.dirname(entry.path) orelse "", true);
+            },
+            else => {}, // the program refuses it by name
         }
     }
+    for (directories.keys(), directories.values()) |path, holds_link| {
+        const directory = if (path.len == 0) upstream else upstream.path(b, path);
+        // A link made again with another target leaves the listing as it was, but not the
+        // directory's time.
+        if (holds_link) b.dependOnDirectoryMetadata(directory) else b.dependOnDirectoryContents(directory);
+    }
+    // A link is no file to hash: a file that says where each one leads is.
+    if (links.items.len != 0) run.addFileInput(b.addWriteFiles().add("links", links.items));
 }
 
 /// The names in the directory `patches`, in byte order.

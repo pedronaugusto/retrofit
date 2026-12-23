@@ -29,7 +29,7 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   the line that differs.
 - **Zig's Run-step cache, none of retrofit's own.** `patched(b, upstream,
   patches) LazyPath` adds one Run step of retrofit's program, built for the
-  host. Its inputs are the upstream's files, walked when the build is
+  host. Its inputs are the upstream's files and links, walked when the build is
   configured, and each patch as a file argument, so a changed patch or an
   upstream edited in place reruns the step and nothing else does.
 - **A patch is one commit's.** Every change in it reads the tree as it was
