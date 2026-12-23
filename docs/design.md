@@ -47,8 +47,10 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   leaves out of a file's hunks. A patch enters as `aegis.input.Untrusted`; limits:
   64 MiB a patch, 65536 files, 4096-byte paths of at most 256 components.
 - `src/tree.zig`: the upstream copied whole, then each patch applied to the copy
-  in order with `parallax.patch.apply` at `.fuzz = 0, .max_offset = 0,
-  .rejects = .fail`. A file a patch changes is read up to 1 GiB.
+  in order. Each hunk is matched where it says and nowhere else, so nothing
+  searches for one: `parallax.patch.apply` looks for a hunk as GNU patch does,
+  which holds one with less context after its change than before it to the
+  file's end. git's rule is retrofit's: only one with none left is. A file a patch changes is read up to 1 GiB.
 - `src/input.zig`: the one input seam; the patches and the upstream's files are
   read whole under their limits there.
 - `src/main.zig`: the program the Run step runs.

@@ -98,6 +98,45 @@ test "a hunk applies only where it says: moved lines and changed context are ref
     try f.refused(&.{"stale.patch"}, error.HunkFailed, "stale.patch: n.txt: hunk 1 `@@ -2,3 +2,3 @@` does not apply at line 2: line 4 is `three`, the patch expects `3`");
 }
 
+test "a hunk applies at its line however much context it has at each end; one that ends at the file's end applies only there" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/n.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+    // Four lines of context before the change and one after, as `git format-patch -W` writes
+    // a change near a function's end, and then one before and three after.
+    try f.write("patches/w.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -1,6 +1,6 @@\n 1\n 2\n 3\n 4\n-5\n+five\n 6\n@@ -7,4 +7,5 @@\n 7\n+seven and a half\n 8\n 9\n 10\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{"w.patch"}, &diagnostic);
+    try testing.expectEqualStrings("1\n2\n3\n4\nfive\n6\n7\nseven and a half\n8\n9\n10\n", try f.read("out/n.txt"));
+
+    try f.write("patches/end.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -7,3 +7,4 @@\n 7\n 8\n 9\n+after\n");
+    try f.refused(&.{"end.patch"}, error.HunkFailed, "end.patch: n.txt: hunk 1 `@@ -7,3 +7,4 @@` does not apply at line 7: the patch expects the file to end after line 9");
+    try f.write("patches/newline.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -9,2 +9,2 @@\n 9\n-10\n\\ No newline at end of file\n+ten\n");
+    try f.refused(&.{"newline.patch"}, error.HunkFailed, "newline.patch: n.txt: hunk 1 `@@ -9,2 +9,2 @@` does not apply at line 9: line 10 is `10` with a newline at its end, the patch expects none");
+    try f.write("patches/overlap.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -1,2 +1,2 @@\n-1\n+one\n 2\n@@ -2,2 +2,2 @@\n 2\n-3\n+three\n");
+    try f.refused(&.{"overlap.patch"}, error.HunkFailed, "overlap.patch: n.txt: hunk 2 `@@ -2,2 +2,2 @@` does not apply at line 2: a hunk before it goes past that line");
+}
+
+test "a hunk that removes nothing and has no context applies only after the line it names" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/n.txt", "1\n2\n");
+    try f.write("upstream/empty.h", "");
+    try f.write("upstream/cut.txt", "1\n2");
+    try f.write("patches/at.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -1,0 +2 @@\n+1.5\n@@ -2,0 +4 @@\n+3\n--- a/empty.h\n+++ b/empty.h\n@@ -0,0 +1 @@\n+int h(void);\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{"at.patch"}, &diagnostic);
+    try testing.expectEqualStrings("1\n1.5\n2\n3\n", try f.read("out/n.txt"));
+    try testing.expectEqualStrings("int h(void);\n", try f.read("out/empty.h"));
+
+    try f.write("patches/past.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -100,0 +101 @@\n+z\n");
+    try f.refused(&.{"past.patch"}, error.HunkFailed, "past.patch: n.txt: hunk 1 `@@ -100,0 +101,1 @@` does not apply at line 100: the file ends after line 2");
+    try f.write("patches/filled.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -0,0 +1 @@\n+a\n");
+    try f.refused(&.{"filled.patch"}, error.HunkFailed, "filled.patch: n.txt: hunk 1 `@@ -0,0 +1,1 @@` does not apply at line 0: the patch expects the file to be empty");
+    try f.write("patches/cut.patch", "--- a/cut.txt\n+++ b/cut.txt\n@@ -2,0 +3 @@\n+3\n");
+    try f.refused(&.{"cut.patch"}, error.HunkFailed, "cut.patch: cut.txt: hunk 1 `@@ -2,0 +3,1 @@` does not apply at line 2: it writes a line after one with no newline at its end");
+}
+
 test "files are created, deleted, renamed and copied; a created file the tree holds, a missing one and a partial deletion are refused" {
     var f: Fixture = try .init();
     defer f.deinit();
