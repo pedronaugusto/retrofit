@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A file added to the patches directory, renamed or removed configures the build again, so the series applied is always the directory's; a directory that could not be read is looked for again by the next build.
+
 ## [0.1.1] - 2026-12-20
 
 ### Changed

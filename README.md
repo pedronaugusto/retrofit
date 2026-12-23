@@ -30,7 +30,8 @@ each patch, so Zig's own cache reruns it when a patch changes, and never otherwi
 Each patch is a mail, as `git format-patch` writes one: a message saying what it fixes
 and why, with its evidence, then the diff. The files' names are the order (`0001-…`,
 `0002-…`), so there is no list to keep. Every file in the directory must be a `.patch`, so
-nothing there is left out unseen. Refresh a series with git: apply it to a checkout of the
+nothing there is left out unseen, and a file added there is applied by the next build.
+Refresh a series with git: apply it to a checkout of the
 upstream with `git am`, edit, and write it again with `git format-patch`.
 
 Keep each upstream's series in `patches/<key>`, under the key `build.zig.zon` pins it by:

@@ -15,7 +15,8 @@ pub fn build(b: *std.Build) void {
 /// fails naming the patch, the file and the hunk. The upstream's hash pin proves the
 /// upstream, and the tree this gives is the one the package compiles: upstream plus
 /// exactly those patches. `b` is the build of the package that names retrofit a
-/// dependency; the patches directory must exist when that build is configured.
+/// dependency; the patches directory must exist when that build is configured, and a
+/// file added to it, renamed or removed configures the build again.
 pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.LazyPath) std.Build.LazyPath {
     const self = b.dependencyFromBuildZig(@This(), .{});
     const exe = b.addExecutable(.{ .name = "retrofit", .root_module = program(b, self.builder, b.graph.host, .safe) });
@@ -24,9 +25,12 @@ pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.L
     const tree = run.addOutputDirectoryArg2("patched", .{});
     // Each patch is a file argument, so Zig's cache reruns the step when one changes.
     const names = list(b, patches) catch |err| {
+        // A directory that cannot be read cannot be declared either: the next build looks again.
+        b.graph.poisonCache();
         run.step.dependOn(&b.addFail(b.fmt("retrofit: the patches directory could not be read when the build was configured: {t}", .{err})).step);
         return tree;
     };
+    b.dependOnDirectoryContents(patches);
     for (names) |name| {
         if (!std.mem.endsWith(u8, name, ".patch")) {
             run.step.dependOn(&b.addFail(b.fmt("retrofit: {s} in the patches directory is no .patch: it holds the series alone, every file applied", .{name})).step);
@@ -89,6 +93,20 @@ pub fn dev(b: *std.Build, tools: type) void {
     const check = b.step("check", "Compile the tests and the program without running them");
     check.dependOn(&tests.step);
     check.dependOn(&package.artifact("retrofit").step);
+    const consumer_inputs = [_][]const u8{
+        "test/consumer/build.zig",
+        "test/consumer/build.zig.zon",
+        "test/consumer/main.zig",
+        "test/consumer/upstream/lib.c",
+        "test/consumer/patches/0001-return-two.patch",
+        "test/consumer/patches/0002-add-g.patch",
+        "test/consumer/refused/0001-stale.patch",
+        "build.zig",
+        "src/input.zig",
+        "src/main.zig",
+        "src/series.zig",
+        "src/tree.zig",
+    };
     // A consumer is built by a Zig of its own, with caches of its own, as a package that
     // depends on retrofit is: its patches applied and the patched upstream run, then a
     // stale patch refused.
@@ -105,10 +123,20 @@ pub fn dev(b: *std.Build, tools: type) void {
         _ = consumer.addOutputDirectoryArg2("prefix", .{});
         consumer.expectExitCode(case.code);
         if (case.stderr) |text| consumer.addCheck(.{ .expect_stderr_match = text });
-        for ([_][]const u8{ "test/consumer/build.zig", "test/consumer/build.zig.zon", "test/consumer/main.zig", "test/consumer/upstream/lib.c", "test/consumer/patches/0001-return-two.patch", "test/consumer/patches/0002-add-g.patch", "test/consumer/refused/0001-stale.patch", "build.zig", "src/main.zig", "src/series.zig", "src/tree.zig" }) |input|
-            consumer.addFileInput(p.path(input));
+        for (consumer_inputs) |input| consumer.addFileInput(p.path(input));
         test_step.dependOn(&consumer.step);
     }
+    // The same consumer, copied and changed between builds that keep one cache.
+    const rebuild = b.addRunArtifact(b.addExecutable(.{ .name = "rebuild", .root_module = b.createModule(.{
+        .root_source_file = p.path("test/rebuild.zig"),
+        .target = b.graph.host,
+        .optimize = .safe,
+    }) }));
+    rebuild.addArg(b.graph.zig_exe);
+    rebuild.addDirectoryArg2(p.path("test/consumer"), .{ .make_absolute = true });
+    _ = rebuild.addOutputDirectoryArg2("rebuild", .{ .make_absolute = true });
+    for (consumer_inputs) |input| rebuild.addFileInput(p.path(input));
+    test_step.dependOn(&rebuild.step);
     tools.preflight.addCi(b, p, .{ .tests = test_step });
     b.getInstallStep().dependOn(&tests.step);
 }

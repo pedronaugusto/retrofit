@@ -17,7 +17,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   what it fixes and why, then the diff. `0001-`, `0002-` are the order, so
   there is no manifest to keep in step. The directory is listed when the build
   is configured, in byte order, and every entry must be a `.patch`, so nothing
-  in it is left out unseen. Maintainers refresh a series with git (`am`, edit,
+  in it is left out unseen. The build declares the listing to Zig, which
+  configures again when a name in the directory changes. Maintainers refresh a series with git (`am`, edit,
   `format-patch`).
 - **Exact apply is the proof, on every build.** Each hunk applies only at the
   line it names, its context and removed lines the file's bytes. There is no
@@ -53,7 +54,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
 ## Tests
 
 The tests run a consumer's build through `patched` (`test/consumer`, with a
-stale patch it must refuse), apply series to trees on shakedown's `FaultIo`
+stale patch it must refuse), build a copy of it again after each change over one
+cache (`test/rebuild.zig`), apply series to trees on shakedown's `FaultIo`
 (a fault while copying or writing is returned, never a tree that is not the
 upstream's), refuse moved hunks and changed context, keep a CRLF upstream's
 carriage returns as bytes, refuse binary and mode changes and paths out of the
