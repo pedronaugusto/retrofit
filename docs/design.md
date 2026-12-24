@@ -56,15 +56,15 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   patch enters as `aegis.input.Untrusted`; limits: 64 MiB a patch, 65536 files,
   4096-byte paths of at most 256 components.
 - `src/tree.zig`: the upstream copied whole, its links as links when their
-  targets are inside the tree, then each patch applied to the copy
-  in order. Each hunk is matched where it says and nowhere else, so nothing
-  searches for one: `parallax.patch.apply` looks for a hunk as GNU patch does,
-  which holds one with less context after its change than before it to the
-  file's end. git's rule is retrofit's: only one with none left is. git holds
-  every hunk with none left there, and has to be told of a `-U0` patch
-  (`--unidiff-zero`); retrofit takes a hunk with no context for one of those,
-  except a file's only hunk at line 1, which is how git writes a file replaced
-  whole. A file a patch changes is read up to 1 GiB.
+  targets are inside the tree, then each patch applied to the copy in order.
+  Each hunk is matched where it says and nowhere else, so nothing searches for
+  one: `parallax.patch.apply` looks for a hunk as GNU patch does, which holds
+  one with less context after its change than before it to the file's end. git's
+  rule is retrofit's: only one with none left is. git holds every hunk with none
+  left there, and has to be told of a `-U0` patch (`--unidiff-zero`); retrofit
+  takes a hunk with no context for one of those, except a file's only hunk at
+  line 1, which is how git writes a file replaced whole. A file a patch changes
+  is read up to 1 GiB.
 - `src/input.zig`: the one input seam; the patches and the upstream's files are
   read whole under their limits there, and the targets of its links.
 - `src/main.zig`: the program the Run step runs.
