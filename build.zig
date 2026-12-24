@@ -184,6 +184,13 @@ pub fn dev(b: *std.Build, tools: type) void {
         for (consumer_inputs) |input| consumer.addFileInput(p.path(input));
         test_step.dependOn(&consumer.step);
     }
+    // The program refuses an upstream it cannot open by its path.
+    const missing = b.addRunArtifact(b.addExecutable(.{ .name = "retrofit-host", .root_module = program(b, p, b.graph.host, .safe) }));
+    missing.addArg("no-such-upstream");
+    _ = missing.addOutputDirectoryArg2("patched", .{});
+    missing.expectExitCode(1);
+    missing.addCheck(.{ .expect_stderr_match = "error: retrofit: the upstream no-such-upstream cannot be opened (FileNotFound)" });
+    test_step.dependOn(&missing.step);
     // The same consumer, copied and changed between builds that keep one cache.
     const rebuild = b.addRunArtifact(b.addExecutable(.{ .name = "rebuild", .root_module = b.createModule(.{
         .root_source_file = p.path("test/rebuild.zig"),

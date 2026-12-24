@@ -20,6 +20,7 @@
 - An upstream whose files are read-only is patched. A changed, renamed or copied file keeps its permissions, and one created with mode 100755 is executable.
 - A directory whose last file a patch deletes or moves goes with it, as git has it, so a patch may replace a directory by a file of its name.
 - A patch that makes a file in a directory that is a file or a link in the tree is refused naming the patch and the file, and so is one that changes a file where a directory has become a file, on every system. Any other failure to read, copy or write names the patch and the file it was at.
+- An upstream that cannot be opened is refused naming its path, and so is a patched tree that cannot be made.
 - A patch cut inside a line of a hunk, or of a file's header, is refused, naming the line, where the part of the line left was applied. One that has only lost its last newline there is refused too.
 - A mail's message may quote a hunk: the message ends where `git am` ends it, at `---` or the diff's first line, and nothing before that is read as a change.
 - A rename that changes only the case of a name applies on a file system that does not tell the two apart.
