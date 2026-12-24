@@ -55,6 +55,7 @@ file, the hunk and the line that differs.
 A patch holds one commit, and each of its changes reads the tree as it was before the
 patch. It modifies, creates and deletes files. A rename or a copy applies as the file
 written at its new path with the hunks applied (and, for a rename, the old one deleted).
+A directory whose last file a patch deletes or moves goes with it, as git has it.
 A created file is executable when the patch says so, and any other keeps the permissions
 of the file it is written from. A mode change, a binary change, a link and a path out of
 the tree are refused by name.

@@ -241,6 +241,45 @@ test "a patch's changes read the tree as it was before the patch, whatever their
     try testing.expectEqualStrings("x\n", try f.read("out/y.c"));
 }
 
+test "a directory whose last file a patch deletes or moves goes with it, and a file may take its name" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/cfg/a.h", "a\n");
+    try f.write("upstream/deep/er/b.h", "b\n");
+    try f.write("upstream/src/c.c", "c\n");
+    try f.write("upstream/src/d.c", "d\n");
+    try f.write("patches/deleted.patch",
+        \\diff --git a/cfg b/cfg
+        \\new file mode 100644
+        \\--- /dev/null
+        \\+++ b/cfg
+        \\@@ -0,0 +1 @@
+        \\+one file
+        \\diff --git a/cfg/a.h b/cfg/a.h
+        \\deleted file mode 100644
+        \\--- a/cfg/a.h
+        \\+++ /dev/null
+        \\@@ -1 +0,0 @@
+        \\-a
+        \\diff --git a/src/c.c b/src/c.c
+        \\deleted file mode 100644
+        \\--- a/src/c.c
+        \\+++ /dev/null
+        \\@@ -1 +0,0 @@
+        \\-c
+        \\
+    );
+    try f.write("patches/moved.patch", "diff --git a/deep/er/b.h b/deep\nsimilarity index 100%\nrename from deep/er/b.h\nrename to deep\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{ "deleted.patch", "moved.patch" }, &diagnostic);
+    try testing.expectEqualStrings("one file\n", try f.read("out/cfg"));
+    try testing.expectEqualStrings("b\n", try f.read("out/deep"));
+    try testing.expectEqualStrings("d\n", try f.read("out/src/d.c"));
+    // A directory that still holds a file keeps its name.
+    try f.write("patches/held.patch", "diff --git a/src/c.c b/src\nsimilarity index 100%\nrename from src/c.c\nrename to src\n");
+    try f.refused(&.{"held.patch"}, error.FileExists, "held.patch: src is in the tree already, and the patch makes it");
+}
+
 test "a rename that changes only the case of a name leaves one file, by its new name" {
     var f: Fixture = try .init();
     defer f.deinit();

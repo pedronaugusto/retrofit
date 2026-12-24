@@ -25,7 +25,7 @@ pub const Error = series.Error || error{
     HunkFailed,
     /// A deletion leaves lines of the file.
     DeletionLeavesContent,
-} || Io.Dir.OpenError || Io.Dir.CreateDirPathError || Io.Dir.CopyFileError || Io.Dir.ReadLinkError || Io.Dir.SymLinkError || Io.Dir.StatFileError || Io.Dir.DeleteFileError || Io.Dir.DeleteTreeError || Io.Dir.WriteFileError || aegis.own.ReadFileError;
+} || Io.Dir.OpenError || Io.Dir.CreateDirPathError || Io.Dir.CopyFileError || Io.Dir.ReadLinkError || Io.Dir.SymLinkError || Io.Dir.StatFileError || Io.Dir.DeleteFileError || Io.Dir.DeleteDirError || Io.Dir.DeleteTreeError || Io.Dir.WriteFileError || aegis.own.ReadFileError;
 
 /// Why the tree could not be made: the message names the patch, the file and the hunk.
 pub const Diagnostic = struct { message: []const u8 = "" };
@@ -113,8 +113,9 @@ const Result = struct { text: []const u8, permissions: Io.File.Permissions };
 
 /// Applies the changes of the patch `name` to the tree in `dir`. Every change reads the tree
 /// as it was before the patch, as git writes them: a copy is of its source's text before the
-/// patch, whichever of the two comes first. The files changed, moved and deleted then go, and
-/// each result is written as a new file, so the permissions of an old one never stop it.
+/// patch, whichever of the two comes first. The files changed, moved and deleted then go, with
+/// the directories that moving and deleting leaves empty, and each result is written as a new
+/// file, so neither the permissions of an old one nor a directory it was in ever stops it.
 fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []const series.Change, diagnostic: *Diagnostic) Error!void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -122,7 +123,11 @@ fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []
     const results = try arena.alloc(Result, changes.len);
     for (changes, results) |change, *result| result.* = try resultOf(io, gpa, arena, dir, name, change, diagnostic);
     for (changes) |change| switch (change.kind) {
-        .modify, .delete, .rename => try dir.deleteFile(io, try native(arena, change.from.?)), // safe: `read` gives these a name to read
+        .modify, .delete, .rename => {
+            const path = try native(arena, change.from.?); // safe: `read` gives these a name to read
+            try dir.deleteFile(io, path);
+            if (change.kind != .modify) try deleteEmptyParents(io, dir, path);
+        },
         .create, .copy => {},
     };
     for (changes, results) |change, result| {
@@ -131,6 +136,19 @@ fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []
         if (std.Io.Dir.path.dirname(path)) |parent| try dir.createDirPath(io, parent);
         dir.writeFile(io, .{ .sub_path = path, .data = result.text, .flags = .{ .exclusive = true, .permissions = result.permissions } }) catch |err| switch (err) {
             error.PathAlreadyExists => return refuse(gpa, diagnostic, error.FileExists, "{s}: {s} is in the tree already, and the patch makes it", .{ name, to.bytes }),
+            else => |e| return e,
+        };
+    }
+}
+
+/// Deletes the directories `path` is in that hold nothing more, the innermost first, as git
+/// does: a tree of its is of files. A link to a directory is an entry of its own, and stays.
+fn deleteEmptyParents(io: Io, dir: Io.Dir, path: []const u8) (Io.Dir.StatFileError || Io.Dir.DeleteDirError)!void {
+    var inner = path;
+    while (std.Io.Dir.path.dirname(inner)) |parent| : (inner = parent) {
+        if ((try dir.statFile(io, parent, .{ .follow_symlinks = false })).kind != .directory) return;
+        dir.deleteDir(io, parent) catch |err| switch (err) {
+            error.DirNotEmpty => return,
             else => |e| return e,
         };
     }
