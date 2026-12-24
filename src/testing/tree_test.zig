@@ -123,6 +123,24 @@ test "a hunk applies at its line however much context it has at each end; one th
     try f.refused(&.{"overlap.patch"}, error.HunkFailed, "overlap.patch: n.txt: hunk 2 `@@ -2,2 +2,2 @@` does not apply at line 2: a hunk before it goes past that line");
 }
 
+test "a hunk that replaces a whole file applies only while the file has no more lines" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/v.h", "1\n");
+    try f.write("upstream/grown.h", "1\nnew\n");
+    try f.write("upstream/n.txt", "1\n2\n3\n4\n");
+    try f.write("patches/v.patch", "--- a/v.h\n+++ b/v.h\n@@ -1 +1 @@\n-1\n+2\n");
+    // Written with no context, the first of two hunks replaces no file.
+    try f.write("patches/bare.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -1 +1 @@\n-1\n+one\n@@ -3 +3 @@\n-3\n+three\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try f.make(testing.io, &.{ "v.patch", "bare.patch" }, &diagnostic);
+    try testing.expectEqualStrings("2\n", try f.read("out/v.h"));
+    try testing.expectEqualStrings("one\n2\nthree\n4\n", try f.read("out/n.txt"));
+
+    try f.write("patches/grown.patch", "--- a/grown.h\n+++ b/grown.h\n@@ -1 +1 @@\n-1\n+2\n");
+    try f.refused(&.{"grown.patch"}, error.HunkFailed, "grown.patch: grown.h: hunk 1 `@@ -1,1 +1,1 @@` does not apply at line 1: the patch expects the file to end after line 1");
+}
+
 test "a hunk that removes nothing and has no context applies only after the line it names" {
     var f: Fixture = try .init();
     defer f.deinit();

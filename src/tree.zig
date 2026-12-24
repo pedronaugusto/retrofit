@@ -190,7 +190,7 @@ fn resultOf(io: Io, gpa: Allocator, arena: Allocator, dir: Io.Dir, name: []const
     var applying: Applying = .{ .arena = arena, .base = .{ .text = base } };
     try applying.out.ensureTotalCapacity(arena, base.len);
     for (change.file.hunks, 1..) |hunk, number| {
-        const why = try applying.place(hunk) orelse continue;
+        const why = try applying.place(hunk, change.file.hunks.len == 1) orelse continue;
         return refuse(gpa, diagnostic, error.HunkFailed, "{s}: {s}: hunk {d} `@@ -{d},{d} +{d},{d} @@` does not apply at line {d}: {s}", .{ name, change.path(), number, hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, hunk.old_start, why });
     }
     try applying.out.appendSlice(arena, applying.base.text);
@@ -223,8 +223,8 @@ const Applying = struct {
     out: std.ArrayList(u8) = .empty,
 
     /// Writes the base up to `hunk` and the hunk's own lines, or says why it does not apply
-    /// at the line it names.
-    fn place(a: *Applying, hunk: parallax.patch.Hunk) Allocator.Error!?[]const u8 {
+    /// at the line it names. `only` says the file has no other hunk.
+    fn place(a: *Applying, hunk: parallax.patch.Hunk, only: bool) Allocator.Error!?[]const u8 {
         if (hunk.old_start == 0) {
             if (hunk.old_len != 0) return "a file's lines count from 1";
             if (a.base.number != 1 or a.base.text.len != 0) return "the patch expects the file to be empty";
@@ -258,8 +258,12 @@ const Applying = struct {
         }
         if (a.base.text.len == 0) return null;
         // git ends a hunk with fewer lines of context than it began with only at a file's end,
-        // or at a function's, where some are left; with none left, it is the file's.
-        if (trailing == 0 and leading != 0) return try a.arena.print("the patch expects the file to end after line {d}", .{a.base.number - 1});
+        // or at a function's, where some are left; with none left, it is the file's. One with no
+        // context at either end that begins with the file's first line and is its only one
+        // replaces the file. Anywhere else such a hunk was written with no context to give
+        // (`-U0`), and says nothing of where the file ends.
+        const replaces = only and hunk.old_start == 1 and hunk.old_len != 0;
+        if (trailing == 0 and (leading != 0 or replaces)) return try a.arena.print("the patch expects the file to end after line {d}", .{a.base.number - 1});
         if (a.unfinished()) return "it writes a line with no newline at its end, and the file goes on";
         return null;
     }

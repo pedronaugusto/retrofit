@@ -6,6 +6,7 @@
 
 - A patch that modifies, renames or deletes one file twice is refused by name: each change reads the tree as it was before its patch, so a patch holds one commit. Write several commits as one `.patch` each, as `git format-patch` does.
 - A hunk `git apply` refuses is refused, naming the line: one that changes nothing, and one with a line led by a tab where a context line lost its space. A patch written by git holds neither.
+- A file's only hunk that starts at line 1 with no context, as git writes the replacement of a whole file, is refused when the file goes on after it: an upstream file that has grown is no longer replaced in part. A `-U0` patch of a file's first lines alone looks the same: write it with context.
 
 ### Fixed
 
