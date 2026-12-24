@@ -27,8 +27,9 @@ pub const Error = error{
     PatchTooLarge,
     /// No file is changed: the text holds no diff.
     NoChange,
-    /// A hunk's lines do not add up to its `@@` counts, a line in it is no hunk line, or
-    /// `---` and `+++` name a file and no hunk follows them.
+    /// A hunk's lines do not add up to its `@@` counts, a line in it is no hunk line, it
+    /// changes nothing, `---` and `+++` name a file and no hunk follows them, or the patch
+    /// ends inside a line of a hunk or of a file's header.
     MalformedHunk,
     /// A `GIT binary patch` or `Binary files … differ`: only text hunks are applied.
     BinaryChange,
@@ -124,7 +125,7 @@ fn readChanges(r: Reading, text: []const u8) Error!Patch {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidHunkHeader, error.HunkLengthMismatch, error.UnexpectedLine => return malformed(r, diff.line + parse_diagnostics.line - 1, "{s}", .{parse_diagnostics.message}),
         };
-        try checkTails(r, diff);
+        try checkAsGit(r, diff);
         files += parsed.files.len;
         if (files > limits.files) return refuse(r, error.PatchTooLarge, "{d} files, above the {d} a patch may change", .{ files, limits.files });
         for (parsed.files) |file| {
@@ -198,34 +199,43 @@ fn endsMessage(line: []const u8) bool {
     return std.mem.trim(u8, rest, &std.ascii.whitespace).len == 0;
 }
 
-/// Refuses a hunk line past the lines its hunk counts. parallax ends a hunk where its counts
-/// are met, as GNU patch does, and keeps what follows as text before the next file: between a
+/// Refuses what `git apply` does and parallax's reading lets by. parallax reads as GNU patch
+/// does, which takes hunks git never writes, so each is read again as git reads it. A hunk ends
+/// where its counts are met, and what follows is kept as text before the next file: between a
 /// hunk and the next file or the mail's signature, a line that begins as a hunk's does is one
-/// the counts left out.
-fn checkTails(r: Reading, diff: Diff) Error!void {
+/// the counts left out. A line with no newline at the patch's end was cut short, in a file's
+/// header as in a hunk: a name there would be another file's.
+fn checkAsGit(r: Reading, diff: Diff) Error!void {
     var rest = diff.text;
     var number = diff.line;
-    var after_hunk = false;
+    var after: enum { text, header, hunk } = .text;
     while (rest.len != 0) {
         if (startsWith(rest, "@@ -")) {
-            const hunk = parallax.patch.scanHunk(rest, .{ .dialect = .gnu }) catch |err| return malformed(r, number, "{t}", .{err});
+            var scan_diagnostics: parallax.patch.Diagnostics = .{};
+            const hunk = parallax.patch.scanHunk(rest, .{ .dialect = .git, .diagnostics = &scan_diagnostics }) catch |err| switch (err) {
+                error.InvalidHunkHeader, error.HunkLengthMismatch, error.UnexpectedLine, error.HunkWithoutChange => return malformed(r, number + scan_diagnostics.line - 1, "{s}", .{scan_diagnostics.message}),
+            };
             rest = rest[hunk.consumed..];
             number += hunk.lines;
-            after_hunk = true;
+            after = .hunk;
             continue;
         }
         const line, const next = cutLine(rest);
         if (startsWith(line, "--- ") and startsWith(next, "+++ ")) {
             rest = cutLine(next)[1];
             number += 2;
-            after_hunk = false;
+            after = .text;
             continue;
         }
-        if (startsWith(line, "diff ") or startsWith(line, "From ") or std.mem.eql(u8, std.mem.trimEnd(u8, line, " \r"), "--")) {
-            after_hunk = false;
-        } else if (after_hunk and line.len != 0 and std.mem.findScalar(u8, " \t+-", line[0]) != null) {
+        if (startsWith(line, "diff ")) {
+            after = .header;
+        } else if (startsWith(line, "From ") or std.mem.eql(u8, std.mem.trimEnd(u8, line, " \r"), "--")) {
+            after = .text;
+        } else if (after == .hunk and line.len != 0 and std.mem.findScalar(u8, " \t+-\\", line[0]) != null) {
             return malformed(r, number, "`{s}` is past the lines its hunk's `@@` counts", .{line});
         }
+        // A line of the whole of what is left has no newline.
+        if (after == .header and line.len == rest.len) return malformed(r, number, "the patch ends inside a line of a file's header", .{});
         rest = next;
         number += 1;
     }

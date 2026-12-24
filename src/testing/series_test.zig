@@ -180,6 +180,29 @@ test "binary and mode changes, paths out of the tree, quoted and mismatched name
     try refused("just words\n", error.NoChange, "no file is changed");
 }
 
+test "a patch cut inside a line of a hunk or of a file's header is refused; one that lost its signature's newline is not" {
+    const names = "--- a/x\n+++ b/x\n";
+    try refused(names ++ "@@ -1 +1,2 @@\n a\n+b", error.MalformedHunk, "line 5: the patch ends inside a hunk");
+    try refused(names ++ "@@ -1,2 +1,3 @@\n+b\n a\n c", error.MalformedHunk, "line 6: the patch ends inside a hunk");
+    try refused("diff --git a/x b/yz\nsimilarity index 100%\nrename from x\nrename to y", error.MalformedHunk, "line 4: the patch ends inside a line of a file's header");
+    for ([_][]const u8{
+        names ++ "@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file",
+        std.mem.trimEnd(u8, mail, "\n"),
+        "diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n-- \n2.43.0",
+    }) |text| {
+        var patch = try read(text);
+        defer patch.deinit();
+        try expect.equal(1, patch.changes.len);
+    }
+}
+
+test "a hunk git never writes is refused: one that changes nothing, a line led by a tab, a marker that is none" {
+    const names = "--- a/x\n+++ b/x\n";
+    try refused(names ++ "@@ -1,2 +1,2 @@\n a\n b\n", error.MalformedHunk, "line 5: a hunk changes nothing");
+    try refused(names ++ "@@ -1,2 +1,2 @@\n-a\n+b\n\tc\n", error.MalformedHunk, "line 6: a line in a hunk starts with none of");
+    try refused(names ++ "@@ -1 +1 @@\n-a\n+b\n\\ cut\n", error.MalformedHunk, "line 6: `\\ cut` is past the lines its hunk's `@@` counts");
+}
+
 test "a hunk with more lines than it counts is refused, and so is one that follows no file's names" {
     const names = "diff --git a/x.c b/x.c\n--- a/x.c\n+++ b/x.c\n";
     const first = "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";

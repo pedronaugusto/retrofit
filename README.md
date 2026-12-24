@@ -50,7 +50,8 @@ checkout translates their line endings.
 Each hunk applies at the line it names. Its context and removed lines must be the file's
 bytes, line endings included: an upstream with CRLF stays CRLF. There is no fuzz and no
 offset. A hunk whose context stops at its change, as git writes one at a file's end,
-applies only at the file's end, and one at line 0 (`@@ -0,0 …`) only to an empty file.
+applies only at the file's end, and one at line 0 (`@@ -0,0 …`) only to an empty file. A
+patch cut short, inside a line too, is refused, and so is a hunk git would not write.
 When the pin moves, the series applies again or the build fails, naming the patch, the
 file, the hunk and the line that differs.
 

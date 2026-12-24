@@ -83,8 +83,8 @@ test "a series makes exactly the tree it says; one byte changed under a hunk ref
                     .keep => {},
                     .modify => modify: {
                         news[k] = try drawLines(s, crlf, 0, &store);
-                        // Empty to empty is no hunk at all: the file is kept.
-                        if (olds[k].len == 0 and news[k].len == 0) {
+                        // To the same lines is no hunk at all: the file is kept.
+                        if (std.mem.eql(u8, try joined(a, olds[k].slice()), try joined(a, news[k].slice()))) {
                             changes[k] = .keep;
                             break :modify;
                         }

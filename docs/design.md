@@ -49,9 +49,11 @@ retrofit on bay; `bay outdated` only counts the series it finds in
 - `src/series.zig`: one patch read as the changes it makes. parallax parses the
   unified diff (`parallax.patch.parse`) and keeps each file's git headers;
   retrofit reads those headers (created, deleted, renamed, copied) and refuses
-  what it does not apply, and any hunk line or hunk parallax's GNU reading
-  leaves out of a file's hunks. A mail's message is cut off first, by `git am`'s
-  rule, so a hunk quoted in it is prose. A patch enters as
+  what it does not apply. parallax reads as GNU patch does, so each hunk is read
+  again as `git apply` reads it, and what that refuses is refused, with any hunk
+  line or hunk left out of a file's hunks and a patch cut inside a line. A mail's
+  message is cut off first, by `git am`'s rule, so a hunk quoted in it is prose. A
+  patch enters as
   `aegis.input.Untrusted`; limits: 64 MiB a patch, 65536 files, 4096-byte paths
   of at most 256 components.
 - `src/tree.zig`: the upstream copied whole, its links as links when their
