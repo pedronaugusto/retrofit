@@ -280,6 +280,19 @@ test "a directory whose last file a patch deletes or moves goes with it, and a f
     try f.refused(&.{"held.patch"}, error.FileExists, "held.patch: src is in the tree already, and the patch makes it");
 }
 
+test "a directory that is a file in the tree is refused by the names of the patch and the file in it" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/docs", "a file\n");
+    for ([_][]const u8{ "docs/x.md", "docs/more/x.md" }) |path| {
+        const a = f.arena.allocator();
+        try f.write("patches/makes.patch", try a.print("--- /dev/null\n+++ b/{s}\n@@ -0,0 +1 @@\n+x\n", .{path}));
+        try f.refused(&.{"makes.patch"}, error.FileExists, try a.print("makes.patch: a directory of {s} is a file or a link in the tree", .{path}));
+        try f.write("patches/changes.patch", try a.print("--- a/{s}\n+++ b/{s}\n@@ -1 +1 @@\n-x\n+y\n", .{ path, path }));
+        try f.refused(&.{"changes.patch"}, error.MissingFile, try a.print("changes.patch: {s} is not in the tree", .{path}));
+    }
+}
+
 test "a rename that changes only the case of a name leaves one file, by its new name" {
     var f: Fixture = try .init();
     defer f.deinit();
@@ -390,6 +403,8 @@ test "the upstream's links are copied as links; one out of the tree and a patch 
 
     try f.write("patches/link.patch", "diff --git a/link.c b/moved.c\nsimilarity index 100%\nrename from link.c\nrename to moved.c\n");
     try f.refused(&.{"link.patch"}, error.UnsupportedEntry, "link.patch: link.c is a sym_link in the tree: only files are changed");
+    try f.write("patches/under.patch", "--- /dev/null\n+++ b/include/new.h\n@@ -0,0 +1 @@\n+int g(void);\n");
+    try f.refused(&.{"under.patch"}, error.FileExists, "under.patch: a directory of include/new.h is a file or a link in the tree");
     for ([_][]const u8{ "/etc/hosts", "../../out.c", "include/../../out.c", "../src/../../out.c" }) |target| {
         try f.tmp.dir.symLink(testing.io, target, "upstream/src/away.c", .{});
         try f.refused(&.{"0001.patch"}, error.UnsupportedEntry, try f.arena.allocator().print("src/away.c in the upstream links to {s}: a link is copied when its target is inside the tree", .{target}));
@@ -397,7 +412,7 @@ test "the upstream's links are copied as links; one out of the tree and a patch 
     }
 }
 
-test "a fault while the tree is copied or written is returned, never a tree that is not the upstream's" {
+test "a fault while the tree is copied or written is returned and names what it was at, never a tree that is not the upstream's" {
     var f: Fixture = try .init();
     defer f.deinit();
     try f.write("upstream/src/lib.c", "int f(void) {\n    return 1;\n}\n");
@@ -419,6 +434,10 @@ test "a fault while the tree is copied or written is returned, never a tree that
         } else |err| {
             try testing.expect(fio.fired().len != 0);
             try testing.expect(err != error.HunkFailed);
+            const named = for ([_][]const u8{ "lib.c", "0001.patch" }) |file| {
+                if (std.mem.find(u8, diagnostic.message, file) != null) break true;
+            } else false;
+            try testing.expect(named);
         }
     }
 }

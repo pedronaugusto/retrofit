@@ -19,7 +19,8 @@ pub const Error = series.Error || error{
     UnsupportedEntry,
     /// A change reads a file the tree does not hold.
     MissingFile,
-    /// A change creates a file, or renames or copies one onto a path, the tree holds already.
+    /// A change creates a file, or renames or copies one onto a path, the tree holds already, or
+    /// in a directory that is a file or a link in the tree.
     FileExists,
     /// A hunk does not apply exactly where it says.
     HunkFailed,
@@ -36,7 +37,7 @@ pub fn make(io: Io, gpa: Allocator, upstream: Io.Dir, out: Io.Dir, patches: []co
     try copy(io, gpa, upstream, out, diagnostic);
     for (patches) |path| {
         const name = std.Io.Dir.path.basename(path);
-        const bytes = try input.patch(io, gpa, path, series.limits.patch_bytes);
+        const bytes = input.patch(io, gpa, path, series.limits.patch_bytes) catch |err| return refuse(gpa, diagnostic, err, "{s} cannot be read", .{name});
         defer gpa.free(bytes);
         var read_diagnostic: series.Diagnostic = .{};
         var patch = series.read(gpa, .init(bytes), &read_diagnostic) catch |err| {
@@ -53,8 +54,9 @@ pub fn make(io: Io, gpa: Allocator, upstream: Io.Dir, out: Io.Dir, patches: []co
 pub fn copy(io: Io, gpa: Allocator, from: Io.Dir, to: Io.Dir, diagnostic: *Diagnostic) Error!void {
     var walker = try from.walkSelectively(gpa);
     defer walker.deinit();
-    while (try walker.next(io)) |found| {
+    while (walker.next(io) catch |err| return refuse(gpa, diagnostic, err, "the upstream's files cannot be listed", .{})) |found| {
         var entry = found;
+        errdefer explain(gpa, diagnostic, "{s} in the upstream cannot be copied", .{entry.path});
         // Some file systems list an entry without its kind.
         if (entry.kind == .unknown) entry.kind = (try entry.dir.statFile(io, entry.basename, .{ .follow_symlinks = false })).kind;
         switch (entry.kind) {
@@ -108,6 +110,12 @@ fn refuse(gpa: Allocator, diagnostic: *Diagnostic, err: Error, comptime format: 
     return err;
 }
 
+/// Says what a failure that has said nothing yet was about: one of the file system's, which
+/// names no file.
+fn explain(gpa: Allocator, diagnostic: *Diagnostic, comptime format: []const u8, args: anytype) void {
+    if (diagnostic.message.len == 0) diagnostic.message = gpa.print(format, args) catch "";
+}
+
 /// What one change writes: its file's text and permissions; no text for a deletion.
 const Result = struct { text: []const u8, permissions: Io.File.Permissions };
 
@@ -124,7 +132,9 @@ fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []
     for (changes, results) |change, *result| result.* = try resultOf(io, gpa, arena, dir, name, change, diagnostic);
     for (changes) |change| switch (change.kind) {
         .modify, .delete, .rename => {
-            const path = try native(arena, change.from.?); // safe: `read` gives these a name to read
+            const from = change.from.?; // safe: `read` gives these a name to read
+            errdefer explain(gpa, diagnostic, "{s}: {s} cannot be taken out of the tree", .{ name, from.bytes });
+            const path = try native(arena, from);
             try dir.deleteFile(io, path);
             if (change.kind != .modify) try deleteEmptyParents(io, dir, path);
         },
@@ -132,8 +142,13 @@ fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []
     };
     for (changes, results) |change, result| {
         const to = change.to orelse continue;
+        errdefer explain(gpa, diagnostic, "{s}: {s} cannot be written", .{ name, to.bytes });
         const path = try native(arena, to);
-        if (std.Io.Dir.path.dirname(path)) |parent| try dir.createDirPath(io, parent);
+        if (std.Io.Dir.path.dirname(path)) |parent| dir.createDirPath(io, parent) catch |err| switch (err) {
+            // A link to a directory is none here, as it is none to git.
+            error.NotDir => return refuse(gpa, diagnostic, error.FileExists, "{s}: a directory of {s} is a file or a link in the tree", .{ name, to.bytes }),
+            else => |e| return e,
+        };
         dir.writeFile(io, .{ .sub_path = path, .data = result.text, .flags = .{ .exclusive = true, .permissions = result.permissions } }) catch |err| switch (err) {
             error.PathAlreadyExists => return refuse(gpa, diagnostic, error.FileExists, "{s}: {s} is in the tree already, and the patch makes it", .{ name, to.bytes }),
             else => |e| return e,
@@ -161,9 +176,11 @@ fn resultOf(io: Io, gpa: Allocator, arena: Allocator, dir: Io.Dir, name: []const
     var base: []const u8 = "";
     defer gpa.free(base);
     if (change.from) |from| {
+        errdefer explain(gpa, diagnostic, "{s}: {s} cannot be read in the tree", .{ name, from.bytes });
         const path = try native(arena, from);
         const stat = dir.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
-            error.FileNotFound => return refuse(gpa, diagnostic, error.MissingFile, "{s}: {s} is not in the tree", .{ name, from.bytes }),
+            // Some systems say so of a path through a file.
+            error.FileNotFound, error.NotDir => return refuse(gpa, diagnostic, error.MissingFile, "{s}: {s} is not in the tree", .{ name, from.bytes }),
             else => |e| return e,
         };
         if (stat.kind != .file) return refuse(gpa, diagnostic, error.UnsupportedEntry, "{s}: {s} is a {t} in the tree: only files are changed", .{ name, from.bytes, stat.kind });
