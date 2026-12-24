@@ -6,6 +6,8 @@ const shakedown = @import("shakedown");
 const series = @import("../series.zig");
 const gen = shakedown.gen;
 
+const mail_line = "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001\n";
+
 const pieces = [_][]const u8{
     "diff --git a/x.c b/x.c\n", "diff --git a/a b/b\n",       "diff --git \"a/q\" \"b/q\"\n",   "index 1111111..2222222 100644\n",
     "--- a/x.c\n",              "+++ b/x.c\n",                "--- /dev/null\n",                "+++ /dev/null\n",
@@ -17,6 +19,7 @@ const pieces = [_][]const u8{
     "copy to b\n",              "similarity index 90%\n",     "GIT binary patch\n",             "Binary files a/x and b/x differ\n",
     "Subject: [PATCH] x\n",     "---\n",                      "-- \n",                          "2.43.0\n",
     "\n",                       "x",                          "\r\n",                           "\x00",
+    mail_line,
 };
 
 fn readOne(_: void, case: *shakedown.Case) !void {

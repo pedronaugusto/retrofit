@@ -1,9 +1,9 @@
 //! One patch of a series, read as the changes it makes to a tree. A patch is a
 //! mail as `git format-patch` writes one (its message, then the diff), or a bare
-//! `git diff`. parallax reads the unified diff and keeps each file's git header
-//! lines verbatim; this reads those headers: a created, deleted, renamed or copied
-//! file. A mode change and a binary change are refused by name, as is a path that
-//! leaves the tree.
+//! `git diff`. A mail's message is prose, whatever it quotes. parallax reads the
+//! unified diff and keeps each file's git header lines verbatim; this reads those
+//! headers: a created, deleted, renamed or copied file. A mode change and a binary
+//! change are refused by name, as is a path that leaves the tree.
 
 const std = @import("std");
 const aegis = @import("aegis");
@@ -85,10 +85,11 @@ pub const Change = struct {
 /// A patch's changes. It borrows the patch's bytes.
 pub const Patch = struct {
     changes: []const Change,
-    parsed: parallax.patch.Patch,
+    /// Private: where the changes and what parallax read live.
+    arena: std.heap.ArenaAllocator,
 
     pub fn deinit(patch: *Patch) void {
-        patch.parsed.deinit();
+        patch.arena.deinit();
         patch.* = undefined;
     }
 };
@@ -109,46 +110,105 @@ fn refuse(r: Reading, err: Error, comptime format: []const u8, args: anytype) Er
 
 fn readChanges(r: Reading, text: []const u8) Error!Patch {
     if (aegis.units.Bytes(u64).fromRaw(text.len).compare(limits.patch_bytes) == .gt) return refuse(r, error.PatchTooLarge, "{d} bytes, above the {d} a patch is read to", .{ text.len, limits.patch_bytes.raw() });
-    var parse_diagnostics: parallax.patch.Diagnostics = .{};
-    var parsed = parallax.patch.parse(r.gpa, text, .{ .diagnostics = &parse_diagnostics }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidHunkHeader, error.HunkLengthMismatch, error.UnexpectedLine => {
-            r.diagnostic.line = parse_diagnostics.line;
-            return refuse(r, error.MalformedHunk, "line {d}: {s}", .{ parse_diagnostics.line, parse_diagnostics.message });
-        },
-    };
-    errdefer parsed.deinit();
-    try checkTails(r, text);
-    if (parsed.files.len > limits.files) return refuse(r, error.PatchTooLarge, "{d} files, above the {d} a patch may change", .{ parsed.files.len, limits.files });
+    var arena_state: std.heap.ArenaAllocator = .init(r.gpa);
+    errdefer arena_state.deinit();
+    const arena = arena_state.allocator();
     var changes: std.ArrayList(Change) = .empty;
-    const arena = parsed.arena.allocator();
     var changed: std.StringHashMapUnmanaged(void) = .empty;
-    for (parsed.files) |file| {
-        const change = (try changeOf(r, file)) orelse continue;
-        switch (change.kind) {
-            .modify, .delete, .rename => {
-                const from = change.from.?.bytes; // safe: only a created file has no name to read
-                if ((try changed.getOrPut(arena, from)).found_existing) return refuse(r, error.ChangedTwice, "{s} is changed twice: a patch holds one commit, as git format-patch writes it", .{from});
-            },
-            .create, .copy => {},
+    var files: usize = 0;
+    var diffs: Diffs = .{ .rest = text };
+    while (diffs.next()) |diff| {
+        var parse_diagnostics: parallax.patch.Diagnostics = .{};
+        // The arena's, as the changes that borrow it are.
+        const parsed = parallax.patch.parse(arena, diff.text, .{ .diagnostics = &parse_diagnostics }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidHunkHeader, error.HunkLengthMismatch, error.UnexpectedLine => return malformed(r, diff.line + parse_diagnostics.line - 1, "{s}", .{parse_diagnostics.message}),
+        };
+        try checkTails(r, diff);
+        files += parsed.files.len;
+        if (files > limits.files) return refuse(r, error.PatchTooLarge, "{d} files, above the {d} a patch may change", .{ files, limits.files });
+        for (parsed.files) |file| {
+            const change = (try changeOf(r, file)) orelse continue;
+            switch (change.kind) {
+                .modify, .delete, .rename => {
+                    const from = change.from.?.bytes; // safe: only a created file has no name to read
+                    if ((try changed.getOrPut(arena, from)).found_existing) return refuse(r, error.ChangedTwice, "{s} is changed twice: a patch holds one commit, as git format-patch writes it", .{from});
+                },
+                .create, .copy => {},
+            }
+            try changes.append(arena, change);
         }
-        try changes.append(arena, change);
     }
     if (changes.items.len == 0) return refuse(r, error.NoChange, "no file is changed: a patch is a diff, as git diff or git format-patch writes one", .{});
-    return .{ .changes = changes.items, .parsed = parsed };
+    return .{ .changes = changes.items, .arena = arena_state };
+}
+
+/// Refuses a hunk, naming the patch's `line`.
+fn malformed(r: Reading, line: u64, comptime format: []const u8, args: anytype) Error {
+    r.diagnostic.line = std.math.lossyCast(u32, line);
+    return refuse(r, error.MalformedHunk, "line {d}: " ++ format, .{line} ++ args);
+}
+
+/// The text of one diff, and the number of its first line in the patch.
+const Diff = struct { text: []const u8, line: u64 };
+
+/// The diffs of a patch: each mail's, without the message before it, or the whole of a text
+/// that is no mail. No line of a hunk begins a mail, so none is cut.
+const Diffs = struct {
+    rest: []const u8,
+    line: u64 = 1,
+
+    fn next(d: *Diffs) ?Diff {
+        if (d.rest.len == 0) return null;
+        if (beginsMail(d.peek())) {
+            d.skip();
+            while (d.rest.len != 0 and !beginsMail(d.peek()) and !endsMessage(d.peek())) d.skip();
+        }
+        const text = d.rest;
+        const line = d.line;
+        while (d.rest.len != 0 and !beginsMail(d.peek())) d.skip();
+        return .{ .text = text[0 .. text.len - d.rest.len], .line = line };
+    }
+
+    fn peek(d: *const Diffs) []const u8 {
+        return cutLine(d.rest)[0];
+    }
+
+    fn skip(d: *Diffs) void {
+        d.rest = cutLine(d.rest)[1];
+        d.line += 1;
+    }
+};
+
+/// Whether `line` is the first of a mail `git format-patch` writes: `From <commit> <date>`.
+fn beginsMail(line: []const u8) bool {
+    const rest = std.mem.cutPrefix(u8, line, "From ") orelse return false;
+    const commit = (std.mem.cutScalar(u8, rest, ' ') orelse return false)[0];
+    if (commit.len != 40 and commit.len != 64) return false;
+    for (commit) |c| if (!std.ascii.isHex(c)) return false;
+    return true;
+}
+
+/// Whether a mail's message ends before `line`, by the rule `git am` ends it: at `---` alone,
+/// or at the first line of a diff.
+fn endsMessage(line: []const u8) bool {
+    if (startsWith(line, "diff -") or startsWith(line, "Index: ")) return true;
+    const rest = std.mem.cutPrefix(u8, line, "---") orelse return false;
+    if (rest.len > 1 and rest[0] == ' ' and !std.ascii.isWhitespace(rest[1])) return true;
+    return std.mem.trim(u8, rest, &std.ascii.whitespace).len == 0;
 }
 
 /// Refuses a hunk line past the lines its hunk counts. parallax ends a hunk where its counts
 /// are met, as GNU patch does, and keeps what follows as text before the next file: between a
 /// hunk and the next file or the mail's signature, a line that begins as a hunk's does is one
 /// the counts left out.
-fn checkTails(r: Reading, text: []const u8) Error!void {
-    var rest = text;
-    var number: u64 = 1;
+fn checkTails(r: Reading, diff: Diff) Error!void {
+    var rest = diff.text;
+    var number = diff.line;
     var after_hunk = false;
     while (rest.len != 0) {
         if (startsWith(rest, "@@ -")) {
-            const hunk = parallax.patch.scanHunk(rest, .{ .dialect = .gnu }) catch |err| return refuse(r, error.MalformedHunk, "line {d}: {t}", .{ number, err });
+            const hunk = parallax.patch.scanHunk(rest, .{ .dialect = .gnu }) catch |err| return malformed(r, number, "{t}", .{err});
             rest = rest[hunk.consumed..];
             number += hunk.lines;
             after_hunk = true;
@@ -164,7 +224,7 @@ fn checkTails(r: Reading, text: []const u8) Error!void {
         if (startsWith(line, "diff ") or startsWith(line, "From ") or std.mem.eql(u8, std.mem.trimEnd(u8, line, " \r"), "--")) {
             after_hunk = false;
         } else if (after_hunk and line.len != 0 and std.mem.findScalar(u8, " \t+-", line[0]) != null) {
-            return refuse(r, error.MalformedHunk, "line {d}: `{s}` is past the lines its hunk's `@@` counts", .{ number, line });
+            return malformed(r, number, "`{s}` is past the lines its hunk's `@@` counts", .{line});
         }
         rest = next;
         number += 1;
@@ -189,7 +249,8 @@ fn changeOf(r: Reading, file: parallax.patch.File) Error!?Change {
         if (startsWith(line, "diff --git ")) {
             git = line;
         } else if (git == null) {
-            // Before a `diff --git`, a mail's message: binary or mode words there are prose.
+            // Before a `diff --git`, a mail's diffstat or a message with no mail's first line:
+            // binary or mode words there are prose.
             continue;
         } else if (startsWith(line, "GIT binary patch") or (startsWith(line, "Binary files ") and std.mem.endsWith(u8, line, " differ"))) {
             return refuse(r, error.BinaryChange, "{s}: a binary change; only text hunks are applied", .{line});

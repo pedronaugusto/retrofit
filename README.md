@@ -30,9 +30,11 @@ otherwise.
 ## The series
 
 Each patch is a mail, as `git format-patch` writes one: a message saying what it fixes
-and why, with its evidence, then the diff. The files' names are the order (`0001-…`,
-`0002-…`), so there is no list to keep. Every file in the directory must be a `.patch`, so
-nothing there is left out unseen, and a file added there is applied by the next build.
+and why, with its evidence, then the diff. The message ends where `git am` ends it, at
+`---` or the diff's first line, and may quote anything before that. The files' names are
+the order (`0001-…`, `0002-…`), so there is no list to keep. Every file in the directory
+must be a `.patch`, so nothing there is left out unseen, and a file added there is applied
+by the next build.
 Refresh a series with git: apply it to a checkout of the upstream with `git am`, edit, and
 write it again with `git format-patch`.
 

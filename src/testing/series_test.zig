@@ -64,6 +64,38 @@ test "a mail as git format-patch writes one is its diff's changes; its message a
     try expect.equal(1, change.file.hunks.len);
 }
 
+test "a mail's message is prose whatever it quotes, and a line refused after it has its number in the patch" {
+    const quoted =
+        \\larger than the buffer (cgltf.h:1204).
+        \\
+        \\@@ -1204,3 +1204,3 @@ the check upstream lacks
+        \\ and a line of prose
+        \\@@ -x
+        \\-- and one like a signature
+        \\
+    ;
+    const second = try std.mem.replaceOwned(u8, testing.allocator, mail, "lib.c", "z.c");
+    defer testing.allocator.free(second);
+    // The second mail's message quotes too, and a mail with no diff is between them.
+    const text = try std.mem.concat(testing.allocator, u8, &.{ mail, "From 2222222222222222222222222222222222222222 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] words\n\n@@ -1 +1 @@\n", second });
+    defer testing.allocator.free(text);
+    const mails = try std.mem.replaceOwned(u8, testing.allocator, text, "larger than the buffer (cgltf.h:1204).", quoted);
+    defer testing.allocator.free(mails);
+    var patch = try read(mails);
+    defer patch.deinit();
+    try expect.equal(2, patch.changes.len);
+    try testing.expectEqualStrings("lib.c", patch.changes[0].path());
+    try testing.expectEqualStrings("z.c", patch.changes[1].path());
+    try expect.equal(1, patch.changes[1].file.hunks.len);
+
+    const head = "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] x\n\n@@ -1 +1 @@\n---\n";
+    const names = "--- a/x\n+++ b/x\n";
+    try refused(head ++ names ++ "@@ -1 +1 @@\n-a\n*b\n", error.MalformedHunk, "line 10: ");
+    try refused(head ++ names ++ "@@ -1 +1 @@\n-a\n+b\n+c\n", error.MalformedHunk, "line 11: `+c` is past the lines");
+    // Past the message a hunk is a file's, as `git am` has it.
+    try refused(head ++ "@@ -1 +1 @@\n-a\n+b\n" ++ names ++ "@@ -1 +1 @@\n-a\n+b\n", error.InconsistentNames, "it names no file");
+}
+
 test "git's headers: a created, a deleted and an empty created file, a rename with and without hunks, a copy" {
     var patch = try read(
         \\diff --git a/new.h b/new.h
