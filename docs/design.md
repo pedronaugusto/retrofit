@@ -18,8 +18,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   there is no manifest to keep in step. The directory is listed when the build
   is configured, in byte order, and every entry must be a `.patch`, so nothing
   in it is left out unseen. The build declares the listing to Zig, which
-  configures again when a name in the directory changes. Maintainers refresh a series with git (`am`, edit,
-  `format-patch`).
+  configures again when a name in the directory changes. Maintainers refresh a
+  series with git (`am`, edit, `format-patch`).
 - **Exact apply is the proof, on every build.** Each hunk applies only at the
   line it names, its context and removed lines the file's bytes. There is no
   fuzz and no offset, and no line ending is translated: a CRLF upstream stays
@@ -53,9 +53,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   again as `git apply` reads it, and what that refuses is refused, with any hunk
   line or hunk left out of a file's hunks and a patch cut inside a line. A mail's
   message is cut off first, by `git am`'s rule, so a hunk quoted in it is prose. A
-  patch enters as
-  `aegis.input.Untrusted`; limits: 64 MiB a patch, 65536 files, 4096-byte paths
-  of at most 256 components.
+  patch enters as `aegis.input.Untrusted`; limits: 64 MiB a patch, 65536 files,
+  4096-byte paths of at most 256 components.
 - `src/tree.zig`: the upstream copied whole, its links as links when their
   targets are inside the tree, then each patch applied to the copy
   in order. Each hunk is matched where it says and nowhere else, so nothing
@@ -79,6 +78,6 @@ cache (`test/rebuild.zig`), apply series to trees on shakedown's `FaultIo`
 upstream's), refuse moved hunks and changed context, keep a CRLF upstream's
 carriage returns as bytes, refuse binary and mode changes and paths out of the
 tree, copy the upstream's links and refuse one out of the tree, fuzz the patch
-reader, and hold a property over generated series: changes
-made exactly, every other file the upstream's, and one byte of the upstream
-changed under a hunk refusing it.
+reader, and hold a property over generated series: changes made exactly, every
+other file the upstream's, and one byte of the upstream changed under a hunk
+refusing it.
