@@ -1,23 +1,23 @@
 .{
     .name = .retrofit,
-    .version = "0.1.1",
+    .version = "0.2.0",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x8d30e3b2912d94e5,
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.1#1114a8af2ebaa48bee6aa21ba89f077ed6ea65a0",
-            .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.6.0#4316d55f13214f2c2ede08677e947c0dd57b1993",
+            .hash = "aegis-0.6.0-rsxouhplDwC0BU9owGD90dg7gLVM0sOEkevGPTkI4kAM",
         },
         .parallax = .{
-            .url = "git+https://github.com/pedronaugusto/parallax?ref=v0.4.1#ac522615ecc5998e19dfe616a2c95a6feedfe319",
-            .hash = "parallax-0.4.1-lz9BrzPdBgBYr3mS2A1V4jdy0eH1-x85ADDyX6st-pEF",
+            .url = "git+https://github.com/pedronaugusto/parallax?ref=v0.5.0#e6e9e8a9337d39d3a89beb2110ada7afa3adb81f",
+            .hash = "parallax-0.5.0-lz9Br5_KBwD75J6NjF-DmISN5vY9amnpA6PkPukDVjK1",
         },
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.3#6f72708d7d75a810dc9b33bd6d8ebba476647ab9",
-            .hash = "shakedown-0.8.3-BR8U4zqoIADizT7FXO9_DKEk-XIkExhQkcpBoZRGcwCO",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.10.0#d137824dd090c7e01769463bc2db44d0ca7431eb",
+            .hash = "shakedown-0.10.0-BR8U43U2JAAJ67hJ1SHjx5Cg4-jT3CyqMGTdqTLFIVUM",
         },
     },
     .tools = .{
