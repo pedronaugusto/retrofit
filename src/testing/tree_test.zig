@@ -394,7 +394,7 @@ test "a file created with an executable's mode is executable, and one renamed or
 
 test "the upstream's links are copied as links; one out of the tree and a patch that changes one are refused" {
     // Windows makes a link only for a privileged user.
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var f: Fixture = try .init();
     defer f.deinit();
     try f.write("upstream/lib.c", "one\n");
