@@ -33,7 +33,7 @@ pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.L
         run.step.dependOn(&b.addFail(b.fmt("retrofit: the patches directory could not be read when the build was configured: {t}", .{err})).step);
         return tree;
     };
-    b.dependOnDirectoryContents(patches);
+    b.dependOnDirectoryContents(watched(b, patches));
     for (names) |name| {
         if (!std.mem.endsWith(u8, name, ".patch")) {
             run.step.dependOn(&b.addFail(b.fmt("retrofit: {s} in the patches directory is no .patch: it holds the series alone, every file applied", .{name})).step);
@@ -85,7 +85,7 @@ fn inputs(b: *std.Build, run: *std.Build.Step.Run, upstream: std.Build.LazyPath)
         }
     }
     for (directories.keys(), directories.values()) |path, holds_link| {
-        const directory = if (path.len == 0) upstream else upstream.path(b, path);
+        const directory = watched(b, if (path.len == 0) upstream else upstream.path(b, path));
         // A link made again with another target leaves the listing as it was, but not the
         // directory's time.
         if (holds_link) b.dependOnDirectoryMetadata(directory) else b.dependOnDirectoryContents(directory);
@@ -124,6 +124,20 @@ fn open(b: *std.Build, directory: std.Build.LazyPath) !std.Io.Dir {
     };
 }
 
+/// `directory` as the configuration watches it: by its path from the working directory. Zig 0.17
+/// looks for a watched directory of a fetched package below the build file's own directory, and
+/// for every other path of that package below the working one: a build run from elsewhere (`zig
+/// build --build-file`, or bay) failed as `FileSystemFailure`.
+fn watched(b: *std.Build, directory: std.Build.LazyPath) std.Build.LazyPath {
+    const root, const sub_path = switch (directory) {
+        .src_path => |source| .{ source.owner.root, source.sub_path },
+        .dependency => |found| .{ found.dependency.builder.root, found.sub_path },
+        .cwd_relative, .relative, .generated => return directory,
+    };
+    const path = root.join(b.allocator, sub_path) catch @panic("OOM");
+    return b.graph.cwdRelativePath(orDot(path.toString(b.allocator) catch @panic("OOM")));
+}
+
 /// A package's root is the empty path, which no directory opens by.
 fn orDot(path: []const u8) []const u8 {
     return if (path.len == 0) "." else path;
@@ -152,6 +166,8 @@ pub fn dev(b: *std.Build, tools: type) void {
     check.dependOn(&tests.step);
     check.dependOn(&package.artifact("retrofit").step);
     const consumer_inputs = [_][]const u8{
+        "test/app/build.zig",
+        "test/app/build.zig.zon",
         "test/consumer/build.zig",
         "test/consumer/build.zig.zon",
         "test/consumer/main.zig",
@@ -183,6 +199,20 @@ pub fn dev(b: *std.Build, tools: type) void {
         if (case.stderr) |text| consumer.addCheck(.{ .expect_stderr_match = text });
         for (consumer_inputs) |input| consumer.addFileInput(p.path(input));
         test_step.dependOn(&consumer.step);
+    }
+    // The same from another directory than the project's, as `zig build --build-file` and bay run
+    // it: the consumer itself, and a project the consumer is a dependency of.
+    for ([_][]const u8{ "test/consumer/build.zig", "test/app/build.zig" }) |project| {
+        const elsewhere = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "run", "--build-file" });
+        elsewhere.setCwd(p.path("."));
+        elsewhere.addArg(project);
+        elsewhere.addArg("--cache-dir");
+        _ = elsewhere.addOutputDirectoryArg2("cache", .{ .make_absolute = true });
+        elsewhere.addArg("--prefix");
+        _ = elsewhere.addOutputDirectoryArg2("prefix", .{ .make_absolute = true });
+        elsewhere.expectExitCode(0);
+        for (consumer_inputs) |input| elsewhere.addFileInput(p.path(input));
+        test_step.dependOn(&elsewhere.step);
     }
     // The program refuses an upstream it cannot open by its path.
     const missing = b.addRunArtifact(b.addExecutable(.{ .name = "retrofit-host", .root_module = program(b, p, tools.preflight.toolTarget(b), .safe) }));

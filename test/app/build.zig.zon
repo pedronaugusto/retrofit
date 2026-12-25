@@ -1,0 +1,8 @@
+.{
+    .name = .app,
+    .version = "0.0.0",
+    .fingerprint = 0xc96e70cf5c1e7a93,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon" },
+    .dependencies = .{ .consumer = .{ .path = "../consumer" } },
+}

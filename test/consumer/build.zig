@@ -9,6 +9,7 @@ pub fn build(b: *std.Build) void {
     const module = b.createModule(.{ .root_source_file = b.path("main.zig"), .target = target, .link_libc = true });
     module.addCSourceFile(.{ .file = tree.path(b, "lib.c") });
     const exe = b.addExecutable(.{ .name = "consumer", .root_module = module });
+    b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
     run.expectExitCode(0);
     b.step("run", "Run the patched upstream").dependOn(&run.step);
