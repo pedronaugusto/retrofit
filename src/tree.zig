@@ -150,7 +150,8 @@ fn applyPatch(io: Io, gpa: Allocator, dir: Io.Dir, name: []const u8, changes: []
             else => |e| return e,
         };
         dir.writeFile(io, .{ .sub_path = path, .data = result.text, .flags = .{ .exclusive = true, .permissions = result.permissions } }) catch |err| switch (err) {
-            error.PathAlreadyExists => return refuse(gpa, diagnostic, error.FileExists, "{s}: {s} is in the tree already, and the patch makes it", .{ name, to.bytes }),
+            // Windows says of a directory by that name that it is one.
+            error.PathAlreadyExists, error.IsDir => return refuse(gpa, diagnostic, error.FileExists, "{s}: {s} is in the tree already, and the patch makes it", .{ name, to.bytes }),
             else => |e| return e,
         };
     }
