@@ -1,0 +1,15 @@
+Subject: [PATCH] Spell world
+
+The greeting is misspelt upstream.
+---
+diff --git a/greet.c b/greet.c
+--- a/greet.c
++++ b/greet.c
+@@ -1,6 +1,6 @@
+ #include <stdio.h>
+ 
+ int main(void) {
+-    puts("hello, wrold");
++    puts("hello, world");
+     return 0;
+ }

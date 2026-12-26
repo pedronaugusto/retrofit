@@ -214,6 +214,27 @@ pub fn dev(b: *std.Build, tools: type) void {
         for (consumer_inputs) |input| elsewhere.addFileInput(p.path(input));
         test_step.dependOn(&elsewhere.step);
     }
+    // The README's example, built and run as a reader's copy of it is.
+    const example = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "run" });
+    example.setCwd(p.path("examples/greet"));
+    example.addArg("--cache-dir");
+    _ = example.addOutputDirectoryArg2("cache", .{});
+    example.addArg("--prefix");
+    _ = example.addOutputDirectoryArg2("prefix", .{});
+    example.expectExitCode(0);
+    example.addCheck(.{ .expect_stdout_match = "hello, world" });
+    for ([_][]const u8{
+        "examples/greet/build.zig",
+        "examples/greet/build.zig.zon",
+        "examples/greet/upstream/greet.c",
+        "examples/greet/patches/greet/0001-spell-world.patch",
+        "build.zig",
+        "src/input.zig",
+        "src/main.zig",
+        "src/series.zig",
+        "src/tree.zig",
+    }) |input| example.addFileInput(p.path(input));
+    test_step.dependOn(&example.step);
     // The program refuses an upstream it cannot open by its path.
     const missing = b.addRunArtifact(b.addExecutable(.{ .name = "retrofit-host", .root_module = program(b, p, tools.preflight.toolTarget(b), .safe) }));
     missing.addArg("no-such-upstream");

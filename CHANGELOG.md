@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The README shows a whole `build.zig`, of a small program in `examples/greet` which the tests build and run.
+
 ## [0.2.0] - 2026-12-25
 
 ### Breaking

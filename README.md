@@ -10,16 +10,29 @@ every build, with no copy of the upstream to keep in step and no vendor check be
 
 ## Use
 
+<!-- BEGIN GENERATED zig build docs -- use -->
 ```zig
-// build.zig.zon: .dependencies = .{ .retrofit = .{ … }, .cgltf = .{ .url = …, .hash = … } }
+const std = @import("std");
 const retrofit = @import("retrofit");
 
 pub fn build(b: *std.Build) void {
-    const cgltf = retrofit.patched(b, b.dependency("cgltf", .{}).path(""), b.path("patches/cgltf"));
-    module.addIncludePath(cgltf);
-    module.addCSourceFiles(.{ .root = cgltf, .files = &.{"cgltf.c"} });
+    // The upstream its hash pins, with every patch in `patches/greet` over it.
+    const greet = retrofit.patched(b, b.dependency("greet", .{}).path(""), b.path("patches/greet"));
+
+    const exe = b.addExecutable(.{ .name = "greet", .root_module = b.createModule(.{
+        .target = b.standardTargetOptions(.{}),
+        .optimize = b.standardOptimizeOption(.{}),
+        .link_libc = true,
+    }) });
+    exe.root_module.addCSourceFile(.{ .file = greet.path(b, "greet.c") });
+    b.installArtifact(exe);
+    b.step("run", "Greet").dependOn(&b.addRunArtifact(exe).step);
 }
 ```
+<!-- END GENERATED -->
+
+retrofit and the upstream, `greet` here, are dependencies in `build.zig.zon`. The example is whole in
+[examples/greet](examples/greet), its patch too.
 
 `patched(b, upstream, patches)` returns the patched tree as a `LazyPath`. It adds one Run
 step of retrofit's program, built for the build's host. Its inputs are the upstream's

@@ -1,0 +1,12 @@
+.{
+    .name = .greet_patched,
+    .version = "0.0.0",
+    .fingerprint = 0x9d11b11ff6bdd65c,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .retrofit = .{ .path = "../.." },
+        // An upstream of your own is pinned here by its `.url` and `.hash`.
+        .greet = .{ .path = "upstream" },
+    },
+    .paths = .{""},
+}

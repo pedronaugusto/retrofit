@@ -1,5 +1,12 @@
 {
   "site": {"description": "Apply a package's own patches over a hash-pinned upstream, exactly, from build.zig", "category": "development", "license": "MIT"},
+  "docs": {
+    "zig build docs -- use": {
+      "source": "examples/greet/build.zig",
+      "region": "use",
+      "want_import": false
+    }
+  },
   "test_dependencies": [
     "shakedown"
   ]
