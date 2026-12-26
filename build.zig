@@ -232,6 +232,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     _ = rebuild.addOutputDirectoryArg2("rebuild", .{ .make_absolute = true });
     for (consumer_inputs) |input| rebuild.addFileInput(p.path(input));
     test_step.dependOn(&rebuild.step);
-    tools.preflight.addCi(b, p, .{ .tests = test_step });
     b.getInstallStep().dependOn(&tests.step);
+    tools.preflight.addCi(b, p, .{ .tests = test_step });
 }

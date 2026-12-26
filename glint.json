@@ -1,4 +1,9 @@
 {
+  "rules": [
+    {"id": "A001", "level": "gate"},
+    {"id": "A004", "level": "gate"},
+    {"id": "P003", "level": "gate"}
+  ],
   "seams": [
     {
       "file": "src/input.zig",
@@ -7,5 +12,6 @@
       ],
       "reason": "retrofit's input seam: the patches of a series and the upstream's files a patch changes, each read whole under its limit, and the targets of its links; the patch reader and the tree read the bytes it hands back"
     }
-  ]
+  ],
+  "test_support": ["src/testing/**", "test/**"]
 }
