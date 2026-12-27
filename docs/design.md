@@ -30,8 +30,23 @@ retrofit on bay; `bay outdated` only counts the series it finds in
 - **Zig's Run-step cache, none of retrofit's own.** `patched(b, upstream,
   patches) LazyPath` adds one Run step of retrofit's program, built for the
   host. Its inputs are the upstream's files and links, walked when the build is
-  configured, and each patch as a file argument, so a changed patch or an
-  upstream edited in place reruns the step and nothing else does.
+  configured, and each patch, so a changed patch or an upstream edited in place
+  reruns the step and nothing else does.
+- **The output folder is never emptied.** Under `--fuzz` Zig runs every step,
+  asks no cache and takes no lock, so a package that is a dependency more than
+  once, with other options, has its patches applied by several programs into one
+  folder at the same time, beside the compiles that read it; and the folder,
+  named then by the step's strings and directories and by no file, may hold an
+  older tree. The tree is made whole in a folder of the program's own beside it,
+  and moved in file by file: one that is right stays untouched, one that is
+  missing is moved in unless another program was first, one that differs is
+  replaced by a rename. What the tree does not hold goes before that, as a file
+  may stand where the tree has a directory, and only as the kind it was seen as,
+  as another program may have put the tree's own there by then. The program's
+  folder goes on every way out; one that is killed leaves it in the cache's
+  folder for that output, which nothing reads. For the same reason the series is
+  named to the program by its directory and its patches' names, which are in
+  the folder's name, not by the files' paths, which are not.
 - **A patch is one commit's.** Every change in it reads the tree as it was
   before the patch, as git's format means it, so a copy of a file the patch
   also changes is of the earlier text. All results are computed, then the files
@@ -65,15 +80,20 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   takes a hunk with no context for one of those, except a file's only hunk at
   line 1, which is how git writes a file replaced whole. A file a patch changes
   is read up to 1 GiB.
+- `src/place.zig`: the output folder brought to the tree, as above.
 - `src/input.zig`: the one input seam; the patches and the upstream's files are
-  read whole under their limits there, and the targets of its links.
+  read whole under their limits there, and the targets of its links, and a file
+  of the output is compared with the tree's.
 - `src/main.zig`: the program the Run step runs.
 
 ## Tests
 
 The tests run a consumer's build through `patched` (`test/consumer`, with a
 stale patch it must refuse), build a copy of it again after each change over one
-cache (`test/rebuild.zig`), apply series to trees on shakedown's `FaultIo`
+cache (`test/rebuild.zig`), build a project that has one package four times
+over, with two series, twice under `--fuzz` (`test/twins.zig`: each part finds
+its own series, and the second build writes no file again), make one folder by
+several programs at once while it is read, apply series to trees on shakedown's `FaultIo`
 (a fault while copying or writing is returned, never a tree that is not the
 upstream's), refuse moved hunks and changed context, keep a CRLF upstream's
 carriage returns as bytes, refuse binary and mode changes and paths out of the

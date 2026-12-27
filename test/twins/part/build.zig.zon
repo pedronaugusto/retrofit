@@ -1,0 +1,11 @@
+.{
+    .name = .part,
+    .version = "0.0.0",
+    .fingerprint = 0x490f70c6a3bbfcd3,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{""},
+    .dependencies = .{
+        .retrofit = .{ .path = "../../.." },
+        .upstream = .{ .path = "../../consumer/upstream" },
+    },
+}

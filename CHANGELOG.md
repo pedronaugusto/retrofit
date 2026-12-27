@@ -6,6 +6,12 @@
 
 - The README shows a whole `build.zig`, of a small program in `examples/greet` which the tests build and run.
 
+### Fixed
+
+- A build under `--fuzz` in which a package that patches an upstream is a dependency more than once, with other options, no longer fails with files of the patched tree gone. Zig then runs the same patch step several times at once, and each emptied the folder another's compile was reading. A patched tree is now made aside and each file that differs put in place whole; a file that is right already is not written again.
+- Two series over one upstream, with as many patches each, no longer share one patched tree in a build under `--fuzz`.
+- A patch that is refused leaves the tree an earlier build made as it was.
+
 ## [0.2.0] - 2026-12-25
 
 ### Breaking

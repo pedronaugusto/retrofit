@@ -105,14 +105,15 @@ fn staysInside(depth: usize, target: []const u8) bool {
     return true;
 }
 
-fn refuse(gpa: Allocator, diagnostic: *Diagnostic, err: Error, comptime format: []const u8, args: anytype) Error {
+/// Says why, and returns `err`.
+pub fn refuse(gpa: Allocator, diagnostic: *Diagnostic, err: anytype, comptime format: []const u8, args: anytype) @TypeOf(err) {
     diagnostic.message = gpa.print(format, args) catch "";
     return err;
 }
 
 /// Says what a failure that has said nothing yet was about: one of the file system's, which
 /// names no file.
-fn explain(gpa: Allocator, diagnostic: *Diagnostic, comptime format: []const u8, args: anytype) void {
+pub fn explain(gpa: Allocator, diagnostic: *Diagnostic, comptime format: []const u8, args: anytype) void {
     if (diagnostic.message.len == 0) diagnostic.message = gpa.print(format, args) catch "";
 }
 

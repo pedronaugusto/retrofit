@@ -5,6 +5,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "input", .patterns = &.{"src/input.zig"} },
     .{ .name = "a patch read", .patterns = &.{"src/series.zig"} },
     .{ .name = "the patched tree", .patterns = &.{"src/tree.zig"} },
+    .{ .name = "the output folder", .patterns = &.{"src/place.zig"} },
     .{ .name = "the program", .patterns = &.{"src/main.zig"} },
 };
 
@@ -12,8 +13,8 @@ pub const entries: []const []const u8 = &.{"src/main.zig"};
 
 pub const modules: []const gantry.NamedModule = &.{};
 
-/// Durable writes go through airlock; the patched tree is the build cache's, which Zig's
-/// own cache makes whole, so retrofit makes none.
+/// Durable writes go through airlock; the patched tree is the build cache's, which is made
+/// again when it is lost, so retrofit makes none.
 pub const owned: []const gantry.rules.TokenRule = &durability;
 
 pub const references: []const gantry.rules.ReferenceRule = &.{
@@ -25,6 +26,7 @@ pub const required = [_][]const u8{
     "src/input.zig",
     "src/series.zig",
     "src/tree.zig",
+    "src/place.zig",
     "src/main.zig",
     "src/tests.zig",
 };

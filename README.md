@@ -38,7 +38,8 @@ retrofit and the upstream, `greet` here, are dependencies in `build.zig.zon`. Th
 step of retrofit's program, built for the build's host. Its inputs are the upstream's
 files and links and each patch, so Zig's own cache reruns it when one of them changes (an
 upstream that is a path dependency or a `--fork` checkout, edited in place), and never
-otherwise.
+otherwise. `zig build --fuzz` runs every step, this one too: it writes only the files that
+differ, each put in place whole, so several builds of one package may share a tree and compile it.
 
 ## The series
 

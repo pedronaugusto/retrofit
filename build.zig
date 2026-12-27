@@ -26,7 +26,10 @@ pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.L
     // read is the program's to refuse, and the next build looks again.
     if (upstream != .generated) inputs(b, run, upstream) catch b.graph.poisonCache();
     const tree = run.addOutputDirectoryArg2("patched", .{});
-    // Each patch is a file argument, so Zig's cache reruns the step when one changes.
+    // The series is named by its directory and its patches' names, and each patch is an input
+    // by its content. Under `--fuzz` the output's folder is named by the step's strings and
+    // directories alone: two series over one upstream, given as files, shared one.
+    run.addDirectoryArg2(patches, .{});
     const names = list(b, patches) catch |err| {
         // A directory that cannot be read cannot be declared either: the next build looks again.
         b.graph.poisonCache();
@@ -39,7 +42,8 @@ pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.L
             run.step.dependOn(&b.addFail(b.fmt("retrofit: {s} in the patches directory is no .patch: it holds the series alone, every file applied", .{name})).step);
             continue;
         }
-        run.addFileArg(patches.path(b, name));
+        run.addArg(name);
+        run.addFileInput(patches.path(b, name));
     }
     return tree;
 }
@@ -143,6 +147,9 @@ fn orDot(path: []const u8) []const u8 {
     return if (path.len == 0) "." else path;
 }
 
+/// What a build through `patched` compiles of retrofit.
+const package_inputs = [_][]const u8{ "build.zig", "src/input.zig", "src/main.zig", "src/place.zig", "src/series.zig", "src/tree.zig" };
+
 /// retrofit's development: its tests, a consumer's build through `patched`, and the
 /// gate. Run through bay.
 pub fn dev(b: *std.Build, tools: type) void {
@@ -175,12 +182,7 @@ pub fn dev(b: *std.Build, tools: type) void {
         "test/consumer/patches/0001-return-two.patch",
         "test/consumer/patches/0002-add-g.patch",
         "test/consumer/refused/0001-stale.patch",
-        "build.zig",
-        "src/input.zig",
-        "src/main.zig",
-        "src/series.zig",
-        "src/tree.zig",
-    };
+    } ++ package_inputs;
     // A consumer is built by a Zig of its own, with caches of its own, as a package that
     // depends on retrofit is: its patches applied and the patched upstream run, then a
     // stale patch refused.
@@ -228,17 +230,13 @@ pub fn dev(b: *std.Build, tools: type) void {
         "examples/greet/build.zig.zon",
         "examples/greet/upstream/greet.c",
         "examples/greet/patches/greet/0001-spell-world.patch",
-        "build.zig",
-        "src/input.zig",
-        "src/main.zig",
-        "src/series.zig",
-        "src/tree.zig",
-    }) |input| example.addFileInput(p.path(input));
+    } ++ package_inputs) |input| example.addFileInput(p.path(input));
     test_step.dependOn(&example.step);
     // The program refuses an upstream it cannot open by its path.
     const missing = b.addRunArtifact(b.addExecutable(.{ .name = "retrofit-host", .root_module = program(b, p, tools.preflight.toolTarget(b), .safe) }));
     missing.addArg("no-such-upstream");
     _ = missing.addOutputDirectoryArg2("patched", .{});
+    missing.addDirectoryArg2(p.path("test/consumer/patches"), .{});
     missing.expectExitCode(1);
     missing.addCheck(.{ .expect_stderr_match = "error: retrofit: the upstream no-such-upstream cannot be opened (FileNotFound)" });
     test_step.dependOn(&missing.step);
@@ -253,6 +251,30 @@ pub fn dev(b: *std.Build, tools: type) void {
     _ = rebuild.addOutputDirectoryArg2("rebuild", .{ .make_absolute = true });
     for (consumer_inputs) |input| rebuild.addFileInput(p.path(input));
     test_step.dependOn(&rebuild.step);
+    // One package that is a dependency several times, built under `--fuzz`, which Zig has not on
+    // Windows.
+    if (b.graph.host.result.os.tag != .windows) {
+        const twins = b.addRunArtifact(b.addExecutable(.{ .name = "twins", .root_module = b.createModule(.{
+            .root_source_file = p.path("test/twins.zig"),
+            .target = tools.preflight.toolTarget(b),
+            .optimize = .safe,
+        }) }));
+        twins.addArg(b.graph.zig_exe);
+        twins.addDirectoryArg2(p.path("test/twins"), .{ .make_absolute = true });
+        _ = twins.addOutputDirectoryArg2("twins", .{ .make_absolute = true });
+        for ([_][]const u8{
+            "test/twins/build.zig",
+            "test/twins/build.zig.zon",
+            "test/twins/fuzz.zig",
+            "test/twins/part/build.zig",
+            "test/twins/part/build.zig.zon",
+            "test/twins/part/main.zig",
+            "test/twins/part/two/0001-return-two.patch",
+            "test/twins/part/three/0001-return-three.patch",
+            "test/consumer/upstream/lib.c",
+        } ++ package_inputs) |input| twins.addFileInput(p.path(input));
+        test_step.dependOn(&twins.step);
+    }
     b.getInstallStep().dependOn(&tests.step);
     tools.preflight.addCi(b, p, .{ .tests = test_step });
 }
