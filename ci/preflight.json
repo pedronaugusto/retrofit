@@ -4,7 +4,7 @@
     "zig build docs -- use": {
       "source": "examples/greet/build.zig",
       "region": "use",
-      "want_import": false
+      "imports": []
     }
   },
   "test_dependencies": [
