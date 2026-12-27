@@ -8,6 +8,12 @@ in `build.zig.zon`, so Zig proves it is the upstream. The package's changes to i
 tree retrofit makes from the two: the upstream plus exactly those patches, proven on
 every build, with no copy of the upstream to keep in step and no vendor check beside it.
 
+## Install
+
+Requires Zig 0.17.1. Fetch with
+`zig fetch --save "git+https://github.com/pedronaugusto/retrofit#v0.2.1"`. Your `build.zig` imports
+it, as below; nothing of it goes into your program.
+
 ## Use
 
 <!-- BEGIN GENERATED zig build docs -- use -->
