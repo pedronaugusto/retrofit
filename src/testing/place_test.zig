@@ -137,7 +137,10 @@ test "a file that is right already is not touched: its time and its identity sta
     const then: Io.Timestamp = .fromNanoseconds(1_000_000_000 * std.time.ns_per_s);
     for (paths, &before) |path, *stat| {
         const name = try f.arena.allocator().print("out/{s}", .{path});
-        try f.tmp.dir.setTimestamps(testing.io, name, .{ .modify_timestamp = .init(then) });
+        // By an open file: std sets no time by a path on Windows.
+        const file = try f.tmp.dir.openFile(testing.io, name, .{ .mode = .write_only });
+        defer file.close(testing.io);
+        try file.setTimestamps(testing.io, .{ .modify_timestamp = .init(then) });
         stat.* = try f.tmp.dir.statFile(testing.io, name, .{});
     }
     try f.write("upstream/changed.c", "changed.d");

@@ -9,6 +9,10 @@ pub fn build(b: *std.Build) void {
         part.expectExitCode(0);
         run.dependOn(&part.step);
     };
-    const fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("fuzz.zig"), .target = b.graph.host }) });
+    // Zig's own backend, which builds a Debug program for x86_64 Linux, records no coverage, and `--fuzz` fails on that.
+    const fuzz = b.addTest(.{
+        .root_module = b.createModule(.{ .root_source_file = b.path("fuzz.zig"), .target = b.graph.host }),
+        .use_llvm = true,
+    });
     run.dependOn(&b.addRunArtifact(fuzz).step);
 }
