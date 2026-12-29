@@ -2,14 +2,19 @@
 const gantry = @import("gantry");
 
 pub const layers: []const gantry.rules.Layer = &.{
+    .{ .name = "names", .patterns = &.{"src/name.zig"} },
     .{ .name = "input", .patterns = &.{"src/input.zig"} },
+    .{ .name = "a binary change", .patterns = &.{"src/binary.zig"} },
     .{ .name = "a patch read", .patterns = &.{"src/series.zig"} },
+    .{ .name = "hunks applied", .patterns = &.{"src/hunks.zig"} },
     .{ .name = "the patched tree", .patterns = &.{"src/tree.zig"} },
     .{ .name = "the output folder", .patterns = &.{"src/place.zig"} },
-    .{ .name = "the program", .patterns = &.{"src/main.zig"} },
+    .{ .name = "a patch written", .patterns = &.{"src/edit/write.zig"} },
+    .{ .name = "a patch edited", .patterns = &.{"src/edit/session.zig"} },
+    .{ .name = "the programs", .patterns = &.{ "src/main.zig", "src/edit.zig" } },
 };
 
-pub const entries: []const []const u8 = &.{"src/main.zig"};
+pub const entries: []const []const u8 = &.{ "src/main.zig", "src/edit.zig" };
 
 pub const modules: []const gantry.NamedModule = &.{};
 
@@ -23,10 +28,16 @@ pub const references: []const gantry.rules.ReferenceRule = &.{
 };
 
 pub const required = [_][]const u8{
+    "src/name.zig",
     "src/input.zig",
+    "src/binary.zig",
     "src/series.zig",
+    "src/hunks.zig",
     "src/tree.zig",
     "src/place.zig",
+    "src/edit/write.zig",
+    "src/edit/session.zig",
+    "src/edit.zig",
     "src/main.zig",
     "src/tests.zig",
 };
