@@ -32,7 +32,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   is written, so a refused one leaves nothing half done, whatever it was refused
   for. A name is looked up as its bytes, so a patch means the same on a file
   system that takes two spellings for one; two names of a tree that such a system
-  holds for one are refused as it is written.
+  holds for one are refused as it is written. A directory's two spellings are one
+  directory there, with the files of both.
 - **One run says everything.** Every patch is read before one is applied, and each
   hunk of a file is held to the file on its own when one of them fails, so a moved
   pin is mended from one list. For the patches after a failed hunk to be held to
@@ -40,8 +41,9 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   place its lines stand, else at the line it names. That tree is never written.
   What rests on a file no text is known for is said to be not tried, and so are
   the patches after one that cannot be read. A failure names the lines the hunk
-  expects and where they stand in the file, by a search with a bound; nothing is
-  applied there.
+  expects and where they stand in the file, by a search with a bound; a build
+  applies nothing there. What is printed of a patch has its control characters
+  written as escapes.
 - **Zig's Run-step cache, none of retrofit's own.** `patched(b, upstream,
   patches) LazyPath` adds one Run step of retrofit's program, built for the
   host. Its inputs are the upstream's files and links, walked when the build is
@@ -75,7 +77,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   and refused.
 - **Two modes, by the bytes.** A tree's files are 0644 or 0755 and its directories
   0755, set after they are made, so no umask is in them. A patch says which a file
-  has; a file no patch says it of is executable by its first bytes (`#!`, ELF,
+  has, and one it makes without a word of it is 0644; a file of the upstream no
+  patch says it of is executable by its first bytes (`#!`, ELF,
   Mach-O), which is the rule Zig sets a fetched file's permissions by. The
   upstream's own permissions are not read: Zig's cache knows a file by its bytes
   alone, and an output that rests on more than that is another on the next
@@ -93,7 +96,9 @@ retrofit on bay; `bay outdated` only counts the series it finds in
 - **A binary change is held by its ids.** The full object ids of the `index` line
   are git's own check, and asked for: the file is hashed before and after, and the
   hunk back, which git writes for `git apply -R`, must make the file again. Sizes
-  are refused before memory is taken for them. Inflating and hashing are std's.
+  are refused before memory is taken for them: a few bytes of a delta may make any
+  number, so what one patch's binary changes make is held to 1 GiB in all, as one
+  file is. Inflating and hashing are std's.
 - **Making a patch is laying one out and taking it back.** `edit` writes the tree
   with the series applied up to one patch, that one last, into a folder of the
   package; `renew` writes the patch as the difference between the tree before it
@@ -114,9 +119,18 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   old one after it, and the new one, which needs no guess at a place; git rebases
   so. The first that conflicts stays as it was, and so do those after it: `renew`
   names it as the next to `edit`. With an old series that did not apply whole, as
-  after a moved pin, there is no old tree, and only the first way is left.
-- **A patch that does not apply is laid out without its hunks that fail.** They are
-  printed with their places, to be made by hand, and are never put anywhere else.
+  after a moved pin, there is no old tree: then a later patch is taken when each of
+  its hunks applies or only moved, by the rule below, and is said to have.
+- **A hunk that only moved is put where its lines stand, for a person to see.** The
+  build applies it nowhere but at its line. `edit` and `renew` put it at another
+  when there is no choice to make: its context and removed lines stand whole at that
+  one place in the file and not where it says, it applies there by every other rule
+  (the file's end, the last newline), and it stays in the order of the hunks around
+  it. Each is printed, and the patch written has the new line, which the next build
+  holds it to. No line of context is ever given up. Lines that stand at two places,
+  or nowhere, are a person's to place: the hunk is left out of the tree and printed.
+  A new pin most often moves lines and no more, and by hand each would be copied
+  from the patch, which is where a slip comes in.
 - **The same tree makes the same patch.** Files are in the order of their names,
   as git has them, with git's headers, its quotes, its default diff with three
   lines of context, ids of seven digits (whole ones for a binary change) and no
@@ -127,6 +141,16 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   do; a file that went and came back whole under another name is a rename.
   A patch written is applied again, and must make the tree it was written from,
   before it takes the old one's place.
+- **Renewed patches go in all or none.** A series half renewed is one no tree was
+  made by, and the old tree that the rest would be merged by is gone with it. The
+  patches and the new record are written into `renewing` in the folder, which is
+  renamed to `renewed` once it holds them all; that rename is the one moment the
+  renewing is done. Each is then moved over the old patch by a rename of its own. Both
+  steps begin by moving what a `renewed` folder still holds and by dropping a
+  `renewing` one, so a program that was stopped at any point is finished, or was
+  never begun. A patch changed by hand between the two is written over, so the step is
+  run again first. Nothing is flushed to the disk by force: what a machine that loses
+  its power keeps is its file system's, and the repository has the old series.
 - **parallax's diff, and nothing new.** It is a dependency already, for reading
   patches, and has git's diff, line for line, and git's merge. A diff of our own or
   another library would be fetched by every package that applies a patch.
@@ -150,8 +174,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   and a patch cut inside a line. A mail's message is cut off first, by `git am`'s
   rule, so a hunk quoted in it is prose. A patch enters as
   `aegis.input.Untrusted`; limits: 64 MiB a patch, 65536 files.
-- `src/hunks.zig`: a file's hunks over its text. Each is matched where it says and
-  nowhere else: `parallax.patch.apply` looks for a hunk as GNU patch does, which
+- `src/hunks.zig`: a file's hunks over its text, and for `edit` and `renew` the text
+  with those that moved. Each is matched where it says and nowhere else: `parallax.patch.apply` looks for a hunk as GNU patch does, which
   holds one with less context after its change than before it to the file's end.
   git's rule is retrofit's: only one with none left is. git holds every hunk with
   none left there, and has to be told of a `-U0` patch (`--unidiff-zero`); retrofit
@@ -165,8 +189,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   of the output is compared with the tree's.
 - `src/main.zig`: the program the Run step of `patched` runs.
 - `src/edit.zig`: the program `editing` runs. `src/edit/session.zig` lays a patch
-  out and renews it and those after it; `src/edit/write.zig` writes the difference
-  of two trees as a patch.
+  out, renews it and those after it, and puts them in the series; `src/edit/write.zig`
+  writes the difference of two trees as a patch.
 
 ## Tests
 
@@ -178,7 +202,8 @@ its own series, and the second build writes no file again), edit and renew the
 patches of a copy of the README's example (`test/edit.zig`), make one folder by
 several programs at once while it is read, apply series to trees on shakedown's `FaultIo`
 (a fault while copying or writing is returned, never a tree that is not the
-upstream's), refuse moved hunks and changed context, keep a CRLF upstream's
+upstream's), refuse moved hunks and changed context, stop a renewing between two
+patches and finish it, keep a CRLF upstream's
 carriage returns as bytes, refuse paths and links out of the tree, make links
 where the system refuses them, and fuzz the patch reader. A patch git wrote with
 every kind of change makes the tree git had, and is written again from the two

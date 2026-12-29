@@ -5,19 +5,20 @@
 ### Breaking
 
 - `patched`: every file of the tree is 0644, or 0755 when it is executable, and every directory 0755, whatever the upstream's permissions and the user's umask. A file is executable when a patch says so, and else by its first bytes (`#!`, ELF, Mach-O), as Zig's own fetch has it. One that had the bit set by hand in a checkout needs a patch with `old mode` and `new mode`.
-- `patched`: two names that differ in their case alone are refused where the file system takes them for one, and so is a link of the upstream whose target holds a backslash or begins with a drive's letter: a tree is the same on every system, or none.
+- `patched`: two files whose names differ in their case alone are refused where the file system takes them for one, and so is a link of the upstream whose target holds a backslash or begins with a drive's letter: a tree is the same on every system, or none.
 
 ### Added
 
-- `editing` returns two steps, `edit` and `renew` of an `Editing`, that make a patch and renew one. `edit` lays out the upstream with the series applied up to a patch, in a folder of the package. `renew` writes that patch from what was made of the tree there, with its message kept, and renews the patches after it that the change moves. The same trees make the same patch on every system.
+- `editing` returns two steps, `edit` and `renew` of an `Editing`, that make a patch and renew one. `edit` lays out the upstream with the series applied up to a patch, in a folder of the package. `renew` writes that patch from what was made of the tree there, with its message kept, and renews the patches after it that the change moves. A hunk whose lines only moved, and stand at one other place in the file, is put there and printed; any other that does not apply is left out and printed. Renewed patches go into the series together: a `renew` that was stopped is finished by the next step. The same trees make the same patch on every system.
 - A build that fails names every patch and hunk that does not apply, not the first alone. Each hunk of a file is held to the file on its own, with where the lines it expects do stand, and the patches after a failed one are held to what it would have left.
 - A patch may change a file's mode, and may make, move, delete and change a link. A link's target has to be inside the tree. Where the system does not let its user make a link, as Windows without Developer Mode, a copy of the file it leads to stands for it, and one that leads to a directory is refused by name.
 - Names in git's quotes are read.
-- A binary change applies, as `git format-patch` and `git diff --binary` write one (`GIT binary patch`, a literal or a delta). The full object ids of its `index` line hold the file before and after it, and the hunk back has to make the first again.
+- A binary change applies, as `git format-patch` and `git diff --binary` write one (`GIT binary patch`, a literal or a delta). The full object ids of its `index` line hold the file before and after it, and the hunk back has to make the first again. What one patch makes that way is at most 1 GiB.
 
 ### Changed
 
 - Nothing of the patched tree is written before every patch applies.
+- What a build prints of a patch has its control characters written as escapes.
 
 ### Fixed
 

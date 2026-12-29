@@ -79,7 +79,9 @@ build that asks for neither compiles nothing of them.
 - `zig build edit -- 0002-check-the-length.patch` writes the upstream, with the series applied up to
   that patch, into `tree` in the folder. A name the series does not have is a new patch, in the
   place its name sorts to. With no name it is the first patch that does not apply, as after a moved
-  pin: the hunks that do not apply are left out of the tree and printed, to be made by hand.
+  pin. A hunk of it whose lines only moved, and stand at one other place in the file, is put there
+  and printed as `moved:`. One whose lines are gone, or stand at several places, is left out of the
+  tree and printed as `left out:`, to be made by hand.
 - Edit the tree: change, add, move and delete files.
 - `zig build renew` writes the patch as the difference, and says which patches it wrote.
 
@@ -88,18 +90,23 @@ dropped. A new patch has a subject by its name: say in it what it fixes and why,
 (`From:`), which `git am` asks for.
 
 A change in the middle of a series moves the patches after it. One that still applies as it is stays
-byte for byte. Any other is merged over the new tree and written anew. At the first that conflicts
-`renew` stops and names it: `edit` it next. The same trees make the same bytes on every system: files
-in the order of their names, git's diff with three lines of context, and no date or version.
+byte for byte. Any other is merged over the new tree and written anew. After a moved pin there is no
+old tree to merge by, and a later patch is written anew when all of it that does not apply only moved,
+which is printed: read those before you commit. At the first patch that conflicts `renew` stops and
+names it: `edit` it next. The same trees make the same bytes on every system: files in the order of
+their names, git's diff with three lines of context, and no date or version.
 
 `edit` does not write over a tree with changes that no patch has, and `renew` refuses when the
-upstream or an earlier patch has changed since the tree was laid out. Keep the folder out of the
-repository (`edit/` in `.gitignore`).
+upstream or an earlier patch has changed since the tree was laid out. The renewed patches go into the
+series together: a `renew` that is stopped on the way leaves the series as it was, or with some of them
+in place and the others in `renewed` in the folder. Run either step again then, before anything else is
+done to the series, and it puts the rest in place first. Keep the folder out of the repository (`edit/`
+in `.gitignore`).
 
 ## Exactly
 
 Each hunk applies at the line it names. Its context and removed lines must be the file's
-bytes, line endings included: an upstream with CRLF stays CRLF. There is no fuzz and no
+bytes, line endings included: an upstream with CRLF stays CRLF. A build has no fuzz and no
 offset. A hunk whose context stops at its change, as git writes one at a file's end,
 applies only at the file's end, and one at line 0 (`@@ -0,0 …`) only to an empty file. A
 file's only hunk that starts at line 1 with no context replaces the whole file, and is
@@ -109,22 +116,24 @@ hunk git would not write.
 
 When the pin moves, the series applies again or the build fails. It then names every hunk
 that does not apply, in every patch: the patch, the file, the line that differs, and where the
-lines the hunk expects stand now, if they do. A hunk is never applied there. Nothing of the tree
-is written unless the whole series applies.
+lines the hunk expects stand now, if they do. A build never applies a hunk there: `edit` does, for
+its maintainer to look at. Nothing of the tree is written unless the whole series applies.
 
 A patch holds one commit, and each of its changes reads the tree as it was before the
 patch. It modifies, creates, deletes, renames and copies files and links, and changes a file's
 mode, as git writes each, names in git's quotes included. A directory whose last file a patch
 deletes or moves goes with it, as git has it. A submodule is refused by name, and so is a path or
 a link's target that leads out of the tree. A binary change is read from the data git writes with
-it (`git format-patch`, `git diff --binary`), and held to the file's object ids before and after.
+it (`git format-patch`, `git diff --binary`), and held to the file's object ids before and after. The
+files one patch makes that way are at most 1 GiB together.
 
 The upstream's files, directories and links are copied with their bytes. A link whose target is
 outside the tree is refused by name, and so is any other entry (a device, a socket).
 
 A file of the tree is 0755 when it is executable and 0644 when it is not, whatever the umask. A
-patch says which, with `old mode` and `new mode`; without one it is a file's first bytes (`#!`, a
-program's magic number), as when Zig fetches a package.
+patch says which, with `old mode` and `new mode`, and a file it makes is 0644 unless its `new file
+mode` is another. A file of the upstream no patch says it of goes by its first bytes (`#!`, a program's
+magic number), as when Zig fetches a package.
 
 Windows lets a user make links in Developer Mode or as an administrator. Without that a copy of
 the file a link leads to stands for the link, and a link to a directory is refused by name.
