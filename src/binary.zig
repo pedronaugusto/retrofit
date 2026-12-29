@@ -401,7 +401,7 @@ pub fn makeDelta(arena: Allocator, from: []const u8, to: []const u8) Allocator.E
             source -= 1;
             at -= 1;
         }
-        const len = std.mem.findDiff(u8, from[source..], to[at..]) orelse to.len - at;
+        const len = std.mem.findDiff(u8, from[source..], to[at..]) orelse (to.len - at);
         try putAdded(arena, &out, to[added..at]);
         try putCopies(arena, &out, source, len);
         at += len;

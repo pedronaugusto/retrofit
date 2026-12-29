@@ -185,7 +185,9 @@ test "a run longer than one copy, and one the files share both before and after 
     defer arena.deinit();
     const a = arena.allocator();
     const old = try a.alloc(u8, 200_000);
-    for (old, 0..) |*byte, i| byte.* = @truncate((i *% 2654435761) >> 11);
+    // No block of it comes twice: a copy could begin at the first of two and end early.
+    var prng: std.Random.DefaultPrng = .init(0x5e7);
+    prng.random().bytes(old);
     const new = try std.mem.concat(a, u8, &.{ "head", old[7..], "tail" });
     const delta = try binary.makeDelta(a, old, new);
     try testing.expectEqualSlices(u8, new, (try applyDelta(a, old, delta)).?);
