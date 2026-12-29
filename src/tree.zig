@@ -159,7 +159,7 @@ pub const Tree = struct {
     gpa: Allocator,
     /// Holds the names and the changes.
     arena: Allocator,
-    dir: Io.Dir,
+    dir: aegis.own.Unowned(Io.Dir),
     diagnostic: *Diagnostic,
     entries: std.array_hash_map.String(Entry) = .empty,
     /// How many entries and directories each directory holds. One that a patch leaves empty
@@ -177,7 +177,7 @@ pub const Tree = struct {
 
     /// Lists `dir`, which is read for as long as the tree is used.
     pub fn read(io: Io, gpa: Allocator, arena: Allocator, dir: Io.Dir, options: ReadOptions, diagnostic: *Diagnostic) Error!Tree {
-        var t: Tree = .{ .io = io, .gpa = gpa, .arena = arena, .dir = dir, .diagnostic = diagnostic };
+        var t: Tree = .{ .io = io, .gpa = gpa, .arena = arena, .dir = .of(dir), .diagnostic = diagnostic };
         var walker = try dir.walkSelectively(gpa);
         defer walker.deinit();
         while (walker.next(io) catch |err| return refuse(gpa, diagnostic, err, "the {s}'s files cannot be listed", .{options.named})) |found| {
@@ -229,7 +229,7 @@ pub const Tree = struct {
             .link => |target| target,
             .file => |file| switch (file.content) {
                 .bytes => |bytes| bytes,
-                .folder => |path| try input.file(t.io, t.arena, t.dir, try t.native(path), series.limits.file_bytes),
+                .folder => |path| try input.file(t.io, t.arena, t.dir.get(), try t.native(path), series.limits.file_bytes),
             },
         };
     }
@@ -246,7 +246,7 @@ pub const Tree = struct {
         var buffer: [4]u8 = undefined;
         return isProgram(switch (file.content) {
             .bytes => |bytes| bytes,
-            .folder => |path| try input.head(t.io, t.dir, try t.native(path), &buffer),
+            .folder => |path| try input.head(t.io, t.dir.get(), try t.native(path), &buffer),
         });
     }
 
@@ -276,7 +276,8 @@ pub const Tree = struct {
         left_out,
     };
 
-    const Made = union(enum) { entry: Entry, gone, unknown };
+    /// What a change makes: what stands at its new path, nothing at all, or what cannot be told.
+    pub const Made = union(enum) { entry: Entry, gone, unknown };
 
     /// Applies the changes of the patch `name`. Every change reads the tree as it was before
     /// the patch, as git writes them: a copy is of its source's text before the patch, whichever
@@ -285,6 +286,11 @@ pub const Tree = struct {
     pub fn apply(t: *Tree, name: []const u8, changes: []const series.Change, failed: Failed, findings: *Findings) Error!void {
         const results = try t.arena.alloc(Made, changes.len);
         for (changes, results) |change, *made| made.* = try t.resultOf(name, change, failed, findings);
+        try t.settle(name, changes, results, failed, findings);
+    }
+
+    /// Puts what the changes of the patch `name` make, one result for each, in the tree.
+    pub fn settle(t: *Tree, name: []const u8, changes: []const series.Change, results: []const Made, failed: Failed, findings: *Findings) Error!void {
         for (changes, results) |change, made| switch (change.kind) {
             .modify, .delete, .rename => if (made != .unknown or failed == .assumed) t.remove(change.from.?.bytes), // safe: `read` gives these a name to read
             .create, .copy => {},
@@ -460,7 +466,7 @@ pub const Tree = struct {
                         else => |e| return e,
                     }
                 }
-                try t.dir.copyFile(try t.native(from), out, at, t.io, .{ .permissions = permissions });
+                try t.dir.get().copyFile(try t.native(from), out, at, t.io, .{ .permissions = permissions });
             },
             .bytes => |bytes| out.writeFile(t.io, .{ .sub_path = at, .data = bytes, .flags = .{ .exclusive = true, .permissions = permissions } }) catch |err| switch (err) {
                 // Windows says of a directory by that name that it is one.

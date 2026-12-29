@@ -174,7 +174,8 @@ The tests run a consumer's build through `patched` (`test/consumer`, with a
 stale patch it must refuse), build a copy of it again after each change over one
 cache (`test/rebuild.zig`), build a project that has one package four times
 over, with two series, twice under `--fuzz` (`test/twins.zig`: each part finds
-its own series, and the second build writes no file again), make one folder by
+its own series, and the second build writes no file again), edit and renew the
+patches of a copy of the README's example (`test/edit.zig`), make one folder by
 several programs at once while it is read, apply series to trees on shakedown's `FaultIo`
 (a fault while copying or writing is returned, never a tree that is not the
 upstream's), refuse moved hunks and changed context, keep a CRLF upstream's

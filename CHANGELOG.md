@@ -9,6 +9,7 @@
 
 ### Added
 
+- `editing` returns two steps, `edit` and `renew` of an `Editing`, that make a patch and renew one. `edit` lays out the upstream with the series applied up to a patch, in a folder of the package. `renew` writes that patch from what was made of the tree there, with its message kept, and renews the patches after it that the change moves. The same trees make the same patch on every system.
 - A build that fails names every patch and hunk that does not apply, not the first alone. Each hunk of a file is held to the file on its own, with where the lines it expects do stand, and the patches after a failed one are held to what it would have left.
 - A patch may change a file's mode, and may make, move, delete and change a link. A link's target has to be inside the tree. Where the system does not let its user make a link, as Windows without Developer Mode, a copy of the file it leads to stands for it, and one that leads to a directory is refused by name.
 - Names in git's quotes are read.

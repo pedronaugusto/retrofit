@@ -200,6 +200,35 @@ const Diffs = struct {
     }
 };
 
+/// How a patch's text is laid out.
+pub const Layout = struct {
+    /// Where the first file's change begins: what is before it is the message.
+    diff: usize,
+    /// How many mails the text is of; one that is no mail counts for one.
+    mails: usize,
+};
+
+/// Where the parts of a patch's `text` are, whether or not `read` takes it.
+pub fn layoutOf(text: []const u8) Layout {
+    var diffs: Diffs = .{ .rest = text };
+    var layout: Layout = .{ .diff = text.len, .mails = 0 };
+    while (diffs.next()) |diff| {
+        layout.mails += 1;
+        if (layout.diff != text.len) continue;
+        const end = text.len - diffs.rest.len;
+        var rest = diff.text;
+        while (rest.len != 0) {
+            const line, const next = cutLine(rest);
+            if (startsWith(line, "diff ") or (startsWith(line, "--- ") and startsWith(next, "+++ "))) {
+                layout.diff = end - rest.len;
+                break;
+            }
+            rest = next;
+        }
+    }
+    return layout;
+}
+
 /// Whether `line` is the first of a mail `git format-patch` writes: `From <commit> <date>`.
 fn beginsMail(line: []const u8) bool {
     const rest = std.mem.cutPrefix(u8, line, "From ") orelse return false;
@@ -261,7 +290,7 @@ fn checkAsGit(r: Reading, diff: Diff) Error!void {
 }
 
 /// The first line of `text`, without its newline, and what follows it.
-fn cutLine(text: []const u8) struct { []const u8, []const u8 } {
+pub fn cutLine(text: []const u8) struct { []const u8, []const u8 } {
     return std.mem.cutScalar(u8, text, '\n') orelse .{ text, "" };
 }
 

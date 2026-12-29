@@ -23,7 +23,14 @@ const retrofit = @import("retrofit");
 
 pub fn build(b: *std.Build) void {
     // The upstream its hash pins, with every patch in `patches/greet` over it.
-    const greet = retrofit.patched(b, b.dependency("greet", .{}).path(""), b.path("patches/greet"));
+    const upstream = b.dependency("greet", .{}).path("");
+    const greet = retrofit.patched(b, upstream, b.path("patches/greet"));
+
+    // `zig build edit -- 0001-spell-world.patch` lays the patch out in `edit/greet`, and
+    // `zig build renew` writes it, and those after it, from what was made of it there.
+    const editing = retrofit.editing(b, upstream, b.path("patches/greet"), b.path("edit/greet"));
+    b.step("edit", "Lay out a patch of greet to edit").dependOn(editing.edit);
+    b.step("renew", "Write the patch of greet that was edited").dependOn(editing.renew);
 
     const exe = b.addExecutable(.{ .name = "greet", .root_module = b.createModule(.{
         .target = b.standardTargetOptions(.{}),
@@ -55,8 +62,6 @@ and why, with its evidence, then the diff. The message ends where `git am` ends 
 the order (`0001-…`, `0002-…`), so there is no list to keep. Every file in the directory
 must be a `.patch`, so nothing there is left out unseen, and a file added there is applied
 by the next build.
-Refresh a series with git: apply it to a checkout of the upstream with `git am`, edit, and
-write it again with `git format-patch`.
 
 Keep each upstream's series in `patches/<key>`, under the key `build.zig.zon` pins it by:
 [bay](https://github.com/pedronaugusto/bay)'s `outdated` counts it there beside the
@@ -64,6 +69,32 @@ upstream's tag.
 
 Keep the patches as git writes them, with `*.patch -text` in `.gitattributes`, so no
 checkout translates their line endings.
+
+## Making and renewing a patch
+
+`editing(b, upstream, patches, folder)` returns two steps for a series' maintainer, which the build
+names as it likes, `edit` and `renew` above. Neither needs git or a checkout of the upstream, and a
+build that asks for neither compiles nothing of them.
+
+- `zig build edit -- 0002-check-the-length.patch` writes the upstream, with the series applied up to
+  that patch, into `tree` in the folder. A name the series does not have is a new patch, in the
+  place its name sorts to. With no name it is the first patch that does not apply, as after a moved
+  pin: the hunks that do not apply are left out of the tree and printed, to be made by hand.
+- Edit the tree: change, add, move and delete files.
+- `zig build renew` writes the patch as the difference, and says which patches it wrote.
+
+Everything above the diff stays as it was, and the signature below it, but for the diffstat, which is
+dropped. A new patch has a subject by its name: say in it what it fixes and why, and who wrote it
+(`From:`), which `git am` asks for.
+
+A change in the middle of a series moves the patches after it. One that still applies as it is stays
+byte for byte. Any other is merged over the new tree and written anew. At the first that conflicts
+`renew` stops and names it: `edit` it next. The same trees make the same bytes on every system: files
+in the order of their names, git's diff with three lines of context, and no date or version.
+
+`edit` does not write over a tree with changes that no patch has, and `renew` refuses when the
+upstream or an earlier patch has changed since the tree was laid out. Keep the folder out of the
+repository (`edit/` in `.gitignore`).
 
 ## Exactly
 

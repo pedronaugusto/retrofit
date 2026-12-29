@@ -1,12 +1,13 @@
 const std = @import("std");
 
 /// What a project that depends on retrofit builds: the `retrofit` program, which
-/// `patched` runs on the build's host. A package's own build calls `patched`; the
-/// tests and the gate are `dev`'s.
+/// `patched` runs on the build's host. A package's own build calls `patched`, and
+/// `editing` for the steps its maintainer makes patches with; the tests and the
+/// gate are `dev`'s.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    b.installArtifact(b.addExecutable(.{ .name = "retrofit", .root_module = program(b, b, target, optimize) }));
+    b.installArtifact(b.addExecutable(.{ .name = "retrofit", .root_module = program(b, b, "src/main.zig", target, optimize) }));
 }
 
 /// `upstream`'s tree with a package's own patches applied: every file in the directory
@@ -19,7 +20,7 @@ pub fn build(b: *std.Build) void {
 /// file added to it, renamed or removed configures the build again.
 pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.LazyPath) std.Build.LazyPath {
     const self = b.dependencyFromBuildZig(@This(), .{});
-    const exe = b.addExecutable(.{ .name = "retrofit", .root_module = program(b, self.builder, b.graph.host, .safe) });
+    const exe = b.addExecutable(.{ .name = "retrofit", .root_module = program(b, self.builder, "src/main.zig", b.graph.host, .safe) });
     const run = b.addRunArtifact(exe);
     run.addDirectoryArg2(upstream, .{});
     // An upstream another step makes is named by its content already. One that cannot be
@@ -48,9 +49,41 @@ pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.L
     return tree;
 }
 
-/// The program from `package`'s sources, built in `b`, with aegis and parallax.
-fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.lang.Optimize) *std.Build.Module {
-    return b.createModule(.{ .root_source_file = package.path("src/main.zig"), .target = target, .optimize = optimize, .imports = &.{
+/// The two steps a maintainer makes and renews the patches of a series with. Each does
+/// nothing until the build that asked for them names it (`b.step`) and it is asked for.
+pub const Editing = struct {
+    /// Lays out the upstream with the series applied up to the patch named after `--`,
+    /// which may be a new one, in `tree` in the folder: `zig build edit -- 0002-why.patch`.
+    /// With none named it is the first patch that does not apply, without the hunks that
+    /// do not, which are printed.
+    edit: *std.Build.Step,
+    /// Writes the patch laid out as what makes the folder's tree, its message kept, and
+    /// after it each patch the change moves.
+    renew: *std.Build.Step,
+};
+
+/// The steps that edit the series `patched(b, upstream, patches)` applies. `folder` is one of
+/// the package's own that holds the tree being edited: keep it out of the repository.
+pub fn editing(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.LazyPath, folder: std.Build.LazyPath) Editing {
+    const self = b.dependencyFromBuildZig(@This(), .{});
+    const exe = b.addExecutable(.{ .name = "retrofit-edit", .root_module = program(b, self.builder, "src/edit.zig", b.graph.host, .safe) });
+    var steps: [2]*std.Build.Step = undefined;
+    for (&steps, [_][]const u8{ "edit", "renew" }) |*step, verb| {
+        const run = b.addRunArtifact(exe);
+        run.addArg(verb);
+        for ([_]std.Build.LazyPath{ upstream, patches, folder }) |directory| run.addDirectoryArg2(directory, .{});
+        // What it writes is the maintainer's, and no output of the build's.
+        run.has_side_effects = true;
+        run.stdio = .inherit;
+        run.addPassthruArgs();
+        step.* = &run.step;
+    }
+    return .{ .edit = steps[0], .renew = steps[1] };
+}
+
+/// The program at `root` from `package`'s sources, built in `b`, with aegis and parallax.
+fn program(b: *std.Build, package: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, optimize: ?std.lang.Optimize) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = package.path(root), .target = target, .optimize = optimize, .imports = &.{
         .{ .name = "aegis", .module = package.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
         .{ .name = "parallax", .module = package.dependency("parallax", .{ .target = target, .optimize = optimize }).module("parallax") },
     } });
@@ -147,8 +180,21 @@ fn orDot(path: []const u8) []const u8 {
     return if (path.len == 0) "." else path;
 }
 
-/// What a build through `patched` compiles of retrofit.
-const package_inputs = [_][]const u8{ "build.zig", "src/binary.zig", "src/hunks.zig", "src/input.zig", "src/main.zig", "src/name.zig", "src/place.zig", "src/series.zig", "src/tree.zig" };
+/// What a build through `patched` or `editing` compiles of retrofit.
+const package_inputs = [_][]const u8{
+    "build.zig",
+    "src/binary.zig",
+    "src/edit.zig",
+    "src/edit/session.zig",
+    "src/edit/write.zig",
+    "src/hunks.zig",
+    "src/input.zig",
+    "src/main.zig",
+    "src/name.zig",
+    "src/place.zig",
+    "src/series.zig",
+    "src/tree.zig",
+};
 
 /// retrofit's development: its tests, a consumer's build through `patched`, and the
 /// gate. Run through bay.
@@ -172,6 +218,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     const check = b.step("check", "Compile the tests and the program without running them");
     check.dependOn(&tests.step);
     check.dependOn(&package.artifact("retrofit").step);
+    check.dependOn(&b.addExecutable(.{ .name = "retrofit-edit", .root_module = program(b, p, "src/edit.zig", target, optimize) }).step);
     const consumer_inputs = [_][]const u8{
         "test/app/build.zig",
         "test/app/build.zig.zon",
@@ -217,6 +264,12 @@ pub fn dev(b: *std.Build, tools: type) void {
         test_step.dependOn(&elsewhere.step);
     }
     // The README's example, built and run as a reader's copy of it is.
+    const example_inputs = [_][]const u8{
+        "examples/greet/build.zig",
+        "examples/greet/build.zig.zon",
+        "examples/greet/upstream/greet.c",
+        "examples/greet/patches/greet/0001-spell-world.patch",
+    } ++ package_inputs;
     const example = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "run" });
     example.setCwd(p.path("examples/greet"));
     example.addArg("--cache-dir");
@@ -225,15 +278,11 @@ pub fn dev(b: *std.Build, tools: type) void {
     _ = example.addOutputDirectoryArg2("prefix", .{});
     example.expectExitCode(0);
     example.addCheck(.{ .expect_stdout_match = "hello, world" });
-    for ([_][]const u8{
-        "examples/greet/build.zig",
-        "examples/greet/build.zig.zon",
-        "examples/greet/upstream/greet.c",
-        "examples/greet/patches/greet/0001-spell-world.patch",
-    } ++ package_inputs) |input| example.addFileInput(p.path(input));
+    for (example_inputs) |input| example.addFileInput(p.path(input));
     test_step.dependOn(&example.step);
+    test_step.dependOn(exampleEdited(b, p, tools, &example_inputs));
     // The program refuses an upstream it cannot open by its path.
-    const missing = b.addRunArtifact(b.addExecutable(.{ .name = "retrofit-host", .root_module = program(b, p, tools.preflight.toolTarget(b), .safe) }));
+    const missing = b.addRunArtifact(b.addExecutable(.{ .name = "retrofit-host", .root_module = program(b, p, "src/main.zig", tools.preflight.toolTarget(b), .safe) }));
     missing.addArg("no-such-upstream");
     _ = missing.addOutputDirectoryArg2("patched", .{});
     missing.addDirectoryArg2(p.path("test/consumer/patches"), .{});
@@ -277,4 +326,18 @@ pub fn dev(b: *std.Build, tools: type) void {
     }
     b.getInstallStep().dependOn(&tests.step);
     tools.preflight.addCi(b, p, .{ .tests = test_step });
+}
+
+/// A copy of the README's example whose patch is edited and renewed, and another made after it.
+fn exampleEdited(b: *std.Build, p: *std.Build, tools: type, sources: []const []const u8) *std.Build.Step {
+    const edit = b.addRunArtifact(b.addExecutable(.{ .name = "edit", .root_module = b.createModule(.{
+        .root_source_file = p.path("test/edit.zig"),
+        .target = tools.preflight.toolTarget(b),
+        .optimize = .safe,
+    }) }));
+    edit.addArg(b.graph.zig_exe);
+    edit.addDirectoryArg2(p.path("examples/greet"), .{ .make_absolute = true });
+    _ = edit.addOutputDirectoryArg2("edit", .{ .make_absolute = true });
+    for (sources) |source| edit.addFileInput(p.path(source));
+    return &edit.step;
 }
