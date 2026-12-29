@@ -11,7 +11,7 @@ every build, with no copy of the upstream to keep in step and no vendor check be
 ## Install
 
 Requires Zig 0.17.1. Fetch with
-`zig fetch --save "git+https://github.com/pedronaugusto/retrofit#v0.2.1"`. Your `build.zig` imports
+`zig fetch --save "git+https://github.com/pedronaugusto/retrofit#v0.3.0"`. Your `build.zig` imports
 it, as below; nothing of it goes into your program.
 
 ## Use

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Breaking
 
 - `patched`: every file of the tree is 0644, or 0755 when it is executable, and every directory 0755, whatever the upstream's permissions and the user's umask. A file is executable when a patch says so, and else by its first bytes (`#!`, ELF, Mach-O), as Zig's own fetch has it. One that had the bit set by hand in a checkout needs a patch with `old mode` and `new mode`.
@@ -19,6 +21,7 @@
 
 - Nothing of the patched tree is written before every patch applies.
 - What a build prints of a patch has its control characters written as escapes.
+- Pins aegis 0.7.0 and parallax 0.6.0.
 
 ### Fixed
 
