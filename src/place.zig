@@ -39,7 +39,10 @@ pub fn at(io: Io, gpa: Allocator, dir: Io.Dir, upstream: Io.Dir, out_path: []con
     const made = list(io, arena, own) catch |err| return tree.refuse(gpa, diagnostic, err, "the patched tree {s} cannot be listed", .{out_path});
     for (made) |entry| {
         errdefer tree.explain(gpa, diagnostic, "{s} cannot be put in the patched tree", .{entry.path});
-        if (entry.kind == .directory) try out.createDirPath(io, entry.path) else try put(io, own, out, entry);
+        if (entry.kind == .directory) {
+            try out.createDirPath(io, entry.path);
+            try tree.permit(io, out, entry.path, true);
+        } else try put(io, own, out, entry);
     }
 }
 
@@ -119,7 +122,7 @@ fn isIn(path: []const u8, above: []const u8) bool {
 fn deleteDirectory(io: Io, arena: Allocator, out: Io.Dir, path: []const u8) Error!void {
     var names: std.ArrayList([]const u8) = .empty;
     {
-        var old = out.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
+        var old = out.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (noFollow(io, out, path, err)) {
             error.FileNotFound, error.NotDir, error.SymLinkLoop => return,
             else => |e| return e,
         };
@@ -132,6 +135,35 @@ fn deleteDirectory(io: Io, arena: Allocator, out: Io.Dir, path: []const u8) Erro
         error.FileNotFound, error.NotDir => {},
         else => |e| return e,
     };
+}
+
+/// `err`, from an open of `path` in `dir` that follows no link, as `error.SymLinkLoop` where it
+/// is the open refusing one. Linux and macOS refuse with ELOOP, which std names so; FreeBSD
+/// refuses with EMLINK and NetBSD with EFTYPE, which std leaves `error.Unexpected`: there the
+/// name is looked at, and a link alone turns the error.
+fn noFollow(io: Io, dir: Io.Dir, path: []const u8, err: Io.Dir.OpenError) Io.Dir.OpenError {
+    switch (builtin.target.os.tag) {
+        .freebsd, .netbsd => {},
+        else => return err,
+    }
+    return if (err == error.Unexpected) ofLink(dir.statFile(io, path, .{ .follow_symlinks = false }), err) else err;
+}
+
+/// `err`, an open's, by what a look at the name it was asked for said. A cancel that lands on
+/// the look is told as one, as a task is told of it once.
+fn ofLink(looked: Io.Dir.StatFileError!Io.File.Stat, err: Io.Dir.OpenError) Io.Dir.OpenError {
+    const stat = looked catch |failed| return if (failed == error.Canceled) error.Canceled else err;
+    return if (stat.kind == .sym_link) error.SymLinkLoop else err;
+}
+
+test ofLink {
+    const dir = try Io.Dir.cwd().statFile(std.testing.io, ".", .{});
+    var link = dir;
+    link.kind = .sym_link;
+    try std.testing.expectEqual(error.SymLinkLoop, ofLink(link, error.Unexpected));
+    try std.testing.expectEqual(error.Unexpected, ofLink(dir, error.Unexpected));
+    try std.testing.expectEqual(error.Unexpected, ofLink(error.FileNotFound, error.Unexpected));
+    try std.testing.expectEqual(error.Canceled, ofLink(error.Canceled, error.Unexpected));
 }
 
 /// Moves the file or link `entry` from `own` to its place in `out`, unless its equal is there.

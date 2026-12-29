@@ -36,9 +36,9 @@ const Fixture = struct {
         return f.tmp.dir.readFileAlloc(testing.io, path, f.arena.allocator(), .limited(1 << 20));
     }
 
-    /// What the owner of the file at `path` may do with it.
-    fn ownerMode(f: *Fixture, path: []const u8) !u32 {
-        return (try f.tmp.dir.statFile(testing.io, path, .{})).permissions.toMode() & 0o700;
+    /// What everyone may do with the file at `path`.
+    fn mode(f: *Fixture, path: []const u8) !std.posix.mode_t {
+        return (try f.tmp.dir.statFile(testing.io, path, .{})).permissions.toMode() & 0o777;
     }
 
     /// Makes `out` from the upstream and the patches named, in that order.
@@ -98,7 +98,7 @@ test "a hunk applies only where it says: moved lines and changed context are ref
     try f.write("upstream/n.txt", "zero\none\ntwo\nthree\n");
     // The lines are one further down: GNU patch would apply it at an offset of 1.
     try f.write("patches/moved.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n");
-    try f.refused(&.{"moved.patch"}, error.HunkFailed, "moved.patch: n.txt: hunk 1 `@@ -1,3 +1,3 @@` does not apply at line 1: line 1 is `zero`, the patch expects `one`");
+    try f.refused(&.{"moved.patch"}, error.HunkFailed, "moved.patch: n.txt: hunk 1 `@@ -1,3 +1,3 @@` does not apply at line 1: line 1 is `zero`, the patch expects `one`; the lines it expects stand at line 2");
     // A context line upstream changed: GNU patch would apply it with a fuzz of 1.
     try f.write("patches/stale.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -2,3 +2,3 @@\n one\n-two\n+TWO\n 3\n");
     try f.refused(&.{"stale.patch"}, error.HunkFailed, "stale.patch: n.txt: hunk 1 `@@ -2,3 +2,3 @@` does not apply at line 2: line 4 is `three`, the patch expects `3`");
@@ -326,32 +326,61 @@ test "a rename that changes only the case of a name leaves one file, by its new 
     try testing.expect(try entries.next(testing.io) == null);
 }
 
-test "a read-only upstream is patched, and a changed file keeps its permissions" {
+test "a file is 0755 or 0644, by its first bytes, by its patch or by the file it was, whatever the upstream's permissions" {
     if (comptime !Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
     var f: Fixture = try .init();
     defer f.deinit();
-    try f.write("upstream/lib.c", "one\n");
-    try f.write("upstream/configure", "one\n");
-    try f.tmp.dir.setFilePermissions(testing.io, "upstream/lib.c", .fromMode(0o444), .{});
-    try f.tmp.dir.setFilePermissions(testing.io, "upstream/configure", .fromMode(0o500), .{});
-    try f.write("patches/0001.patch", "--- a/lib.c\n+++ b/lib.c\n@@ -1 +1 @@\n-one\n+two\n--- a/configure\n+++ b/configure\n@@ -1 +1 @@\n-one\n+two\n");
+    const files = [_]struct { path: []const u8, data: []const u8, was: std.posix.mode_t, is: std.posix.mode_t }{
+        .{ .path = "lib.c", .data = "one\n", .was = 0o444, .is = 0o644 },
+        .{ .path = "marked.c", .data = "one\n", .was = 0o777, .is = 0o644 },
+        .{ .path = "configure", .data = "#!/bin/sh\none\n", .was = 0o400, .is = 0o755 },
+        .{ .path = "elf", .data = "\x7fELF\n", .was = 0o600, .is = 0o755 },
+        .{ .path = "macho", .data = "\xcf\xfa\xed\xfe\n", .was = 0o600, .is = 0o755 },
+        .{ .path = "short", .data = "#", .was = 0o600, .is = 0o644 },
+        .{ .path = "in/set.sh", .data = "one\n", .was = 0o600, .is = 0o755 },
+        .{ .path = "in/unset.sh", .data = "#!/bin/sh\n", .was = 0o700, .is = 0o644 },
+    };
+    for (files) |file| {
+        const path = try f.arena.allocator().print("upstream/{s}", .{file.path});
+        try f.write(path, file.data);
+        try f.tmp.dir.setFilePermissions(testing.io, path, .fromMode(file.was), .{});
+    }
+    // The first patch changes a program's first line, and leaves it one.
+    try f.write("patches/0001.patch",
+        \\--- a/lib.c
+        \\+++ b/lib.c
+        \\@@ -1 +1 @@
+        \\-one
+        \\+two
+        \\--- a/configure
+        \\+++ b/configure
+        \\@@ -1,2 +1 @@
+        \\-#!/bin/sh
+        \\ one
+        \\diff --git a/in/set.sh b/in/set.sh
+        \\old mode 100644
+        \\new mode 100755
+        \\diff --git a/in/unset.sh b/in/unset.sh
+        \\old mode 100755
+        \\new mode 100644
+        \\
+    );
     // Each patch writes over the one before.
     try f.write("patches/0002.patch", "--- a/lib.c\n+++ b/lib.c\n@@ -1 +1 @@\n-two\n+three\n");
     var diagnostic: tree.Diagnostic = .{};
     try f.make(testing.io, &.{ "0001.patch", "0002.patch" }, &diagnostic);
     try testing.expectEqualStrings("three\n", try f.read("out/lib.c"));
-    try testing.expectEqualStrings("two\n", try f.read("out/configure"));
-    try expect.equal(0o400, try f.ownerMode("out/lib.c"));
-    try expect.equal(0o500, try f.ownerMode("out/configure"));
+    try testing.expectEqualStrings("one\n", try f.read("out/configure"));
+    for (files) |file| try expect.equal(file.is, try f.mode(try f.arena.allocator().print("out/{s}", .{file.path})));
+    try expect.equal(0o755, try f.mode("out/in"));
 }
 
 test "a file created with an executable's mode is executable, and one renamed or copied is as its source is" {
     if (comptime !Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
     var f: Fixture = try .init();
     defer f.deinit();
-    try f.write("upstream/configure", "one\n");
+    try f.write("upstream/configure", "#!/bin/sh\n");
     try f.write("upstream/plain.c", "one\n");
-    try f.tmp.dir.setFilePermissions(testing.io, "upstream/configure", .fromMode(0o755), .{});
     try f.write("patches/0001.patch",
         \\diff --git a/gen.sh b/gen.sh
         \\new file mode 100755
@@ -378,7 +407,7 @@ test "a file created with an executable's mode is executable, and one renamed or
         \\--- a/configure
         \\+++ b/moved
         \\@@ -1 +1 @@
-        \\-one
+        \\-#!/bin/sh
         \\+two
         \\diff --git a/plain.c b/plain2.c
         \\similarity index 100%
@@ -388,11 +417,11 @@ test "a file created with an executable's mode is executable, and one renamed or
     );
     var diagnostic: tree.Diagnostic = .{};
     try f.make(testing.io, &.{"0001.patch"}, &diagnostic);
-    for ([_][]const u8{ "out/gen.sh", "out/empty.sh", "out/copied", "out/moved" }) |path| try expect.equal(0o700, try f.ownerMode(path));
-    for ([_][]const u8{ "out/new.c", "out/plain2.c" }) |path| try expect.equal(0o600, try f.ownerMode(path));
+    for ([_][]const u8{ "out/gen.sh", "out/empty.sh", "out/copied", "out/moved" }) |path| try expect.equal(0o755, try f.mode(path));
+    for ([_][]const u8{ "out/new.c", "out/plain2.c" }) |path| try expect.equal(0o644, try f.mode(path));
 }
 
-test "the upstream's links are copied as links; one out of the tree and a patch that changes one are refused" {
+test "the upstream's links are copied as links; one out of the tree and a patch through one are refused" {
     // Windows makes a link only for a privileged user.
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var f: Fixture = try .init();
@@ -419,8 +448,8 @@ test "the upstream's links are copied as links; one out of the tree and a patch 
     try testing.expectEqualStrings("two\n", try f.read("out/src/up.c"));
     try testing.expectEqualStrings("int f(void);\n", try f.read("out/include/lib.h"));
 
-    try f.write("patches/link.patch", "diff --git a/link.c b/moved.c\nsimilarity index 100%\nrename from link.c\nrename to moved.c\n");
-    try f.refused(&.{"link.patch"}, error.UnsupportedEntry, "link.patch: link.c is a sym_link in the tree: only files are changed");
+    try f.write("patches/through.patch", "--- a/include/lib.h\n+++ b/include/lib.h\n@@ -1 +1 @@\n-int f(void);\n+int g(void);\n");
+    try f.refused(&.{"through.patch"}, error.MissingFile, "through.patch: include/lib.h is not in the tree");
     try f.write("patches/under.patch", "--- /dev/null\n+++ b/include/new.h\n@@ -0,0 +1 @@\n+int g(void);\n");
     try f.refused(&.{"under.patch"}, error.FileExists, "under.patch: a directory of include/new.h is a file or a link in the tree");
     for ([_][]const u8{ "/etc/hosts", "../../out.c", "include/../../out.c", "../src/../../out.c" }) |target| {
@@ -458,4 +487,194 @@ test "a fault while the tree is copied or written is returned and names what it 
             try testing.expect(named);
         }
     }
+}
+
+test "every patch and hunk that does not apply is said in one run, each in its place, and nothing is written" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    // Two lines were put before the first of these since the series was written.
+    try f.write("upstream/a.c", "new 1\nnew 2\n1\n2\n3\n4\n5\n6\n7\n8\n");
+    try f.write("upstream/b.c", "b\n");
+    try f.write("patches/0001.patch",
+        \\--- a/a.c
+        \\+++ b/a.c
+        \\@@ -1,3 +1,4 @@
+        \\ 1
+        \\-2
+        \\+two
+        \\+two and a half
+        \\ 3
+        \\@@ -6,3 +7,3 @@
+        \\ 6
+        \\-seven
+        \\+VII
+        \\ 8
+        \\--- a/gone.c
+        \\+++ b/gone.c
+        \\@@ -1 +1 @@
+        \\-x
+        \\+y
+        \\--- a/b.c
+        \\+++ b/b.c
+        \\@@ -1 +1 @@
+        \\-b
+        \\+B
+        \\
+    );
+    // Held to the text the first patch once made, whose lines are two further down too.
+    try f.write("patches/0002.patch",
+        \\--- a/a.c
+        \\+++ b/a.c
+        \\@@ -2,2 +2,2 @@
+        \\ two
+        \\-two and a half
+        \\+2.5
+        \\--- a/gone.c
+        \\+++ b/gone.c
+        \\@@ -1 +1 @@
+        \\-y
+        \\+z
+        \\--- a/b.c
+        \\+++ b/b.c
+        \\@@ -1 +1 @@
+        \\-B
+        \\+b again
+        \\
+    );
+    try f.refused(&.{ "0001.patch", "0002.patch" }, error.HunkFailed,
+        \\0001.patch: a.c: hunk 1 `@@ -1,3 +1,4 @@` does not apply at line 1: line 1 is `new 1`, the patch expects `1`; the lines it expects stand at line 3
+        \\0001.patch: a.c: hunk 2 `@@ -6,3 +7,3 @@` does not apply at line 6: line 6 is `4`, the patch expects `6`
+        \\0001.patch: gone.c is not in the tree
+        \\0002.patch: a.c: hunk 1 `@@ -2,2 +2,2 @@` does not apply at line 2: line 2 is `new 2`, the patch expects `two`; the lines it expects stand at line 4
+        \\0002.patch: gone.c is not tried: 0001.patch has to apply to it first
+    );
+    try expect.failure(error.FileNotFound, f.read("out/b.c"));
+}
+
+test "a patch that cannot be read is said with every other such one, and the patches after it are not tried" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/a.c", "a\n");
+    try f.write("patches/0001.patch", "--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-x\n+y\n");
+    try f.write("patches/0002.patch", "--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-x\n");
+    try f.write("patches/0003.patch", "--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-x\n+y\n");
+    try f.write("patches/0004.patch", "words\n");
+    var diagnostic: tree.Diagnostic = .{};
+    try expect.failure(error.HunkFailed, f.make(testing.io, &.{ "0001.patch", "0002.patch", "0003.patch", "0004.patch" }, &diagnostic));
+    var lines = std.mem.splitScalar(u8, diagnostic.message, '\n');
+    for ([_][]const u8{
+        "0001.patch: a.c: hunk 1 ",
+        "0002.patch: line ",
+        "0004.patch: no file is changed",
+        "1 of the patches after 0002.patch are not tried",
+    }) |begins| try testing.expect(std.mem.startsWith(u8, lines.next().?, begins));
+    try expect.equal(null, lines.next());
+}
+
+test "a hunk whose lines stand at several places names the nearest, and one after an overlapping one goes on" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/n.txt", "x\ny\nx\nz\nx\nz\n");
+    try f.write("patches/0001.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -1,2 +1 @@\n x\n-z\n@@ -6 +5 @@\n-z\n+Z\n");
+    try f.refused(&.{"0001.patch"}, error.HunkFailed, "0001.patch: n.txt: hunk 1 `@@ -1,2 +1,1 @@` does not apply at line 1: line 2 is `y`, the patch expects `z`; the lines it expects stand at 2 places, line 3 the nearest");
+}
+
+test "a link is made, given another target, moved and deleted, and a file becomes one" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/src/a.c", "a\n");
+    try f.write("upstream/was.c", "was\n");
+    for ([_][2][]const u8{ .{ "src/a.c", "upstream/turned" }, .{ "src/a.c", "upstream/moved" }, .{ "src/a.c", "upstream/gone" } }) |link| try f.tmp.dir.symLink(testing.io, link[0], link[1], .{});
+    const no_newline = "\n\\ No newline at end of file\n";
+    try f.write("patches/0001.patch", "diff --git a/gone b/gone\ndeleted file mode 120000\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-src/a.c" ++ no_newline ++
+        "diff --git a/made b/made\nnew file mode 120000\n--- /dev/null\n+++ b/made\n@@ -0,0 +1 @@\n+src" ++ no_newline ++
+        "diff --git a/moved b/in/moved\nsimilarity index 50%\nrename from moved\nrename to in/moved\nindex 1111111..2222222 120000\n--- a/moved\n+++ b/in/moved\n@@ -1 +1 @@\n-src/a.c" ++ no_newline ++ "+../src/a.c" ++ no_newline ++
+        "diff --git a/turned b/turned\nindex 1111111..2222222 120000\n--- a/turned\n+++ b/turned\n@@ -1 +1 @@\n-src/a.c" ++ no_newline ++ "+made/a.c" ++ no_newline ++
+        "diff --git a/was.c b/was.c\ndeleted file mode 100644\n--- a/was.c\n+++ /dev/null\n@@ -1 +0,0 @@\n-was\n" ++
+        "diff --git a/was.c b/was.c\nnew file mode 120000\n--- /dev/null\n+++ b/was.c\n@@ -0,0 +1 @@\n+turned" ++ no_newline);
+    var diagnostic: tree.Diagnostic = .{};
+    f.make(testing.io, &.{"0001.patch"}, &diagnostic) catch |err| {
+        std.debug.print("{s}\n", .{diagnostic.message});
+        return err;
+    };
+    for ([_][2][]const u8{ .{ "out/made", "src" }, .{ "out/in/moved", "../src/a.c" }, .{ "out/turned", "made/a.c" }, .{ "out/was.c", "turned" } }) |link| {
+        var buffer: [64]u8 = undefined;
+        try testing.expectEqualStrings(link[1], buffer[0..try f.tmp.dir.readLink(testing.io, link[0], &buffer)]);
+    }
+    for ([_][]const u8{ "out/in/moved", "out/turned", "out/was.c", "out/made/a.c" }) |path| try testing.expectEqualStrings("a\n", try f.read(path));
+    try expect.failure(error.FileNotFound, f.read("out/gone"));
+}
+
+test "a link out of the tree, a path through one a patch made, and a change of the other kind are refused before anything is written" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/a.c", "a\n");
+    const a = f.arena.allocator();
+    for ([_][]const u8{ "/etc/passwd", "../a.c", "b/../../a.c", "..\\\\a.c", "C:/a.c" }) |target| {
+        // As a hunk holds it; as a message shows it, a backslash is doubled in quotes.
+        const held = try std.mem.replaceOwned(u8, a, target, "\\\\", "\\");
+        const shown = if (held.len == target.len) target else try a.print("\"{s}\"", .{target});
+        try f.write("patches/out.patch", try a.print("diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+{s}\n\\ No newline at end of file\n", .{held}));
+        try f.refused(&.{"out.patch"}, error.UnsupportedEntry, try a.print("out.patch: l links to {s}: a link is made when its target is inside the tree", .{shown}));
+    }
+    try f.write("patches/0001.patch", "diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+.\n\\ No newline at end of file\n");
+    try f.write("patches/0002.patch", "--- /dev/null\n+++ b/l/new.c\n@@ -0,0 +1 @@\n+x\n");
+    try f.refused(&.{ "0001.patch", "0002.patch" }, error.FileExists, "0002.patch: a directory of l/new.c is a file or a link in the tree");
+    try f.write("patches/kind.patch", "diff --git a/a.c b/a.c\nindex 1111111..2222222 120000\n--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-a\n+b\n");
+    try f.refused(&.{"kind.patch"}, error.UnsupportedEntry, "kind.patch: a.c is a file in the tree, and the patch changes a link");
+}
+
+test "where the system lets its user make no link, a copy of the file it leads to stands for it, and a directory's is refused" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/src/a.c", "a\n");
+    try f.write("upstream/plain.c", "p\n");
+    const link = "diff --git a/{s} b/{s}\nnew file mode 120000\n--- /dev/null\n+++ b/{s}\n@@ -0,0 +1 @@\n+{s}\n\\ No newline at end of file\n";
+    const a = f.arena.allocator();
+    // The first leads to its file through the second, a link of its own.
+    try f.write("patches/files.patch", try a.print(link ++ link ++ "--- a/src/a.c\n+++ b/src/a.c\n@@ -1 +1 @@\n-a\n+b\n", .{ "in/one", "in/one", "in/one", "../two", "two", "two", "two", "src/a.c" }));
+    try f.write("patches/directory.patch", try a.print(link, .{ "l", "l", "l", "src" }));
+    const denied = [_]std.meta.Elem(@FieldType(shakedown.FaultIo.Options, "plan")){
+        .{ .at = .{ .nth = .{ .call = .dirSymLink, .n = 1 } }, .fault = .{ .fail = error.PermissionDenied } },
+        .{ .at = .{ .nth = .{ .call = .dirSymLink, .n = 2 } }, .fault = .{ .fail = error.PermissionDenied } },
+    };
+    {
+        const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &denied });
+        defer fio.deinit();
+        var diagnostic: tree.Diagnostic = .{};
+        try f.make(fio.io(), &.{"files.patch"}, &diagnostic);
+        for ([_][]const u8{ "out/in/one", "out/two" }) |path| {
+            try testing.expectEqualStrings("b\n", try f.read(path));
+            try expect.equal(Io.File.Kind.file, (try f.tmp.dir.statFile(testing.io, path, .{ .follow_symlinks = false })).kind);
+        }
+    }
+    const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = denied[0..1] });
+    defer fio.deinit();
+    var diagnostic: tree.Diagnostic = .{};
+    try expect.failure(error.PermissionDenied, f.make(fio.io(), &.{"directory.patch"}, &diagnostic));
+    try testing.expectEqualStrings("l is a link, which this system does not let its user make: on Windows, turn on Developer Mode or build as an administrator", diagnostic.message);
+}
+
+test "memory that runs out while a series applies is said, and nothing of it is kept" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/a.c", "a\n");
+    try f.write("0001.patch", "diff --git a/a.c b/a.c\nold mode 100644\nnew mode 100755\n--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-a\n+b\n");
+    try f.write("0002.patch", "--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-x\n+y\n--- a/z.c\n+++ b/z.c\n@@ -1 +1 @@\n-x\n+y\n");
+    const a = f.arena.allocator();
+    const paths = [_][]const u8{ try Io.Dir.path.join(a, &.{ f.root, "0001.patch" }), try Io.Dir.path.join(a, &.{ f.root, "0002.patch" }) };
+    var upstream = try f.tmp.dir.openDir(testing.io, "upstream", .{ .iterate = true });
+    defer upstream.close(testing.io);
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn one(gpa: std.mem.Allocator, from: Io.Dir, to: Io.Dir, patches: []const []const u8) !void {
+            var diagnostic: tree.Diagnostic = .{};
+            defer gpa.free(diagnostic.message);
+            tree.make(testing.io, gpa, from, to, patches, &diagnostic) catch |err| switch (err) {
+                error.HunkFailed => return,
+                else => return err,
+            };
+            return error.TestUnexpectedResult;
+        }
+    }.one, .{ upstream, f.tmp.dir, @as([]const []const u8, &paths) });
 }

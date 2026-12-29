@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- `patched`: every file of the tree is 0644, or 0755 when it is executable, and every directory 0755, whatever the upstream's permissions and the user's umask. A file is executable when a patch says so, and else by its first bytes (`#!`, ELF, Mach-O), as Zig's own fetch has it. One that had the bit set by hand in a checkout needs a patch with `old mode` and `new mode`.
+- `patched`: two names that differ in their case alone are refused where the file system takes them for one, and so is a link of the upstream whose target holds a backslash or begins with a drive's letter: a tree is the same on every system, or none.
+
+### Added
+
+- A build that fails names every patch and hunk that does not apply, not the first alone. Each hunk of a file is held to the file on its own, with where the lines it expects do stand, and the patches after a failed one are held to what it would have left.
+- A patch may change a file's mode, and may make, move, delete and change a link. A link's target has to be inside the tree. Where the system does not let its user make a link, as Windows without Developer Mode, a copy of the file it leads to stands for it, and one that leads to a directory is refused by name.
+- Names in git's quotes are read.
+
+### Changed
+
+- Nothing of the patched tree is written before every patch applies.
+
+### Fixed
+
+- A link's target longer than Windows can hold (4,091 bytes), and a name longer than any file system has (255 bytes), are refused by name, not handed to the system.
+
 ## [0.2.1] - 2026-12-27
 
 ### Changed

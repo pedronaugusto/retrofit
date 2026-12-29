@@ -1,29 +1,38 @@
 //! retrofit's input seam: the patches of a series and the upstream's files a
-//! patch changes, each read whole under its limit, and the targets of the
-//! upstream's links; and whether a file of the output is the tree's already.
-//! Everything else reads the bytes these hand it.
+//! patch changes, each read whole under its limit, the first bytes of the
+//! others, and the targets of its links; and whether a file of the output is
+//! the tree's already. Everything else reads the bytes these hand it.
 const std = @import("std");
+const builtin = @import("builtin");
 const aegis = @import("aegis");
+const name = @import("name.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 pub const Error = aegis.own.ReadFileError;
 
-/// The patch at `path` (absolute, or from the working directory), at most
-/// `max` bytes, owned by the caller.
-pub fn patch(io: Io, gpa: Allocator, path: []const u8, max: aegis.units.Bytes(u64)) Error![]u8 {
-    return aegis.own.readFile(io, Io.Dir.cwd(), path, gpa, max);
-}
-
-/// The file at `path` in the tree `dir`, at most `max` bytes, owned by the
-/// caller.
+/// The file at `path` in `dir` (a patch, a file of a tree), at most `max`
+/// bytes, owned by the caller.
 pub fn file(io: Io, gpa: Allocator, dir: Io.Dir, path: []const u8, max: aegis.units.Bytes(u64)) Error![]u8 {
     return aegis.own.readFile(io, dir, path, gpa, max);
 }
 
-/// The target of the link at `path` in the tree `dir`, in `buffer`.
+pub const HeadError = Io.File.OpenError || Io.File.ReadPositionalError;
+
+/// The first four bytes of the file at `path` in the tree `dir`, or as many as it has.
+pub fn head(io: Io, dir: Io.Dir, path: []const u8, buffer: *[4]u8) HeadError![]const u8 {
+    const opened = try dir.openFile(io, path, .{});
+    defer opened.close(io);
+    return buffer[0..try opened.readPositionalAll(io, buffer, 0)];
+}
+
+/// The target of the link at `path` in the tree `dir`, in `buffer`, its directories set
+/// apart by `/` as git keeps it.
 pub fn link(io: Io, dir: Io.Dir, path: []const u8, buffer: *[Io.Dir.max_path_bytes]u8) Io.Dir.ReadLinkError![]const u8 {
-    return buffer[0..try dir.readLink(io, path, buffer)];
+    const target = buffer[0..try dir.readLink(io, path, buffer)];
+    if (target.len > name.limits.target_bytes) return error.NameTooLong;
+    if (builtin.target.os.tag == .windows) std.mem.replaceScalar(u8, target, '\\', '/');
+    return target;
 }
 
 pub const SameError = Io.File.OpenError || Io.File.ReadPositionalError;

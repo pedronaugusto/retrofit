@@ -76,19 +76,26 @@ refused once the file has more lines; a change of the first line alone needs its
 (git's default, not `-U0`). A patch cut short, inside a line too, is refused, and so is a
 hunk git would not write.
 
-When the pin moves, the series applies again or the build fails, naming the patch, the
-file, the hunk and the line that differs.
+When the pin moves, the series applies again or the build fails. It then names every hunk
+that does not apply, in every patch: the patch, the file, the line that differs, and where the
+lines the hunk expects stand now, if they do. A hunk is never applied there. Nothing of the tree
+is written unless the whole series applies.
 
 A patch holds one commit, and each of its changes reads the tree as it was before the
-patch. It modifies, creates and deletes files. A rename or a copy applies as the file
-written at its new path with the hunks applied (and, for a rename, the old one deleted).
-A directory whose last file a patch deletes or moves goes with it, as git has it.
-A created file is executable when the patch says so, and any other keeps the permissions
-of the file it is written from. A mode change, a binary change, a link and a path out of
-the tree are refused by name.
+patch. It modifies, creates, deletes, renames and copies files and links, and changes a file's
+mode, as git writes each, names in git's quotes included. A directory whose last file a patch
+deletes or moves goes with it, as git has it. A submodule is refused by name, and so is a path or
+a link's target that leads out of the tree.
 
-The upstream's files, directories and links are copied as they are. A link whose target is
+The upstream's files, directories and links are copied with their bytes. A link whose target is
 outside the tree is refused by name, and so is any other entry (a device, a socket).
+
+A file of the tree is 0755 when it is executable and 0644 when it is not, whatever the umask. A
+patch says which, with `old mode` and `new mode`; without one it is a file's first bytes (`#!`, a
+program's magic number), as when Zig fetches a package.
+
+Windows lets a user make links in Developer Mode or as an administrator. Without that a copy of
+the file a link leads to stands for the link, and a link to a directory is refused by name.
 
 ## Stability
 

@@ -103,9 +103,8 @@ test "a folder that holds another tree becomes exactly the new one, whatever sta
     try f.write("out/now_file/y.h", "y\n");
     try f.write("out/now_dir/in", "a file\n");
     if (Io.File.Permissions.has_executable_bit) {
-        try f.write("upstream/configure", "run\n");
-        try f.tmp.dir.setFilePermissions(testing.io, "upstream/configure", .fromMode(0o755), .{});
-        try f.write("out/configure", "run\n");
+        try f.write("upstream/configure", "#!run\n");
+        try f.write("out/configure", "#!run\n");
         try f.tmp.dir.setFilePermissions(testing.io, "out/configure", .fromMode(0o644), .{});
     }
     // Windows makes a link only for a privileged user.

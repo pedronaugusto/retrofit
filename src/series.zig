@@ -2,23 +2,23 @@
 //! mail as `git format-patch` writes one (its message, then the diff), or a bare
 //! `git diff`. A mail's message is prose, whatever it quotes. parallax reads the
 //! unified diff and keeps each file's git header lines verbatim; this reads those
-//! headers: a created, deleted, renamed or copied file. A mode change and a binary
-//! change are refused by name, as is a path that leaves the tree.
+//! headers: a created, deleted, renamed or copied file, its mode and its quoted name.
+//! A binary change is refused by name, as is a path that leaves the tree.
 
 const std = @import("std");
 const aegis = @import("aegis");
 const parallax = @import("parallax");
+const naming = @import("name.zig");
 const Allocator = std.mem.Allocator;
 
-/// What a series reader refuses past.
+/// What a series reader refuses past; `name.zig` has a path's own.
 pub const limits = struct {
     /// The largest patch read: a patch over an upstream is source, never this large.
     pub const patch_bytes: aegis.units.Bytes(u64) = .fromRaw(64 << 20);
     /// The most files one patch changes.
     pub const files: usize = 1 << 16;
-    /// The longest path a patch names, and the most components in it.
-    pub const path_bytes: usize = 4096;
-    pub const path_depth: usize = 256;
+    /// The largest file a patch reads or makes.
+    pub const file_bytes: aegis.units.Bytes(u64) = .fromRaw(1 << 30);
 };
 
 pub const Error = error{
@@ -28,17 +28,17 @@ pub const Error = error{
     /// No file is changed: the text holds no diff.
     NoChange,
     /// A hunk's lines do not add up to its `@@` counts, a line in it is no hunk line, it
-    /// changes nothing, `---` and `+++` name a file and no hunk follows them, or the patch
-    /// ends inside a line of a hunk or of a file's header.
+    /// changes nothing, `---` and `+++` name a file and no hunk follows them, or the patch ends inside a line of a hunk or of a file's
+    /// header.
     MalformedHunk,
     /// A `GIT binary patch` or `Binary files … differ`: only text hunks are applied.
     BinaryChange,
-    /// `old mode`/`new mode`, or a mode line on a created file other than a regular file's.
+    /// A mode that is no file's or link's, or a file that becomes a link in one change.
     ModeChange,
     /// A path that is absolute, climbs with `..`, holds a backslash, a colon, a NUL or an
-    /// empty component, or is longer or deeper than `limits` allow.
+    /// empty component, or is longer or deeper than `name.zig`'s limits allow.
     PathOutsideTree,
-    /// A quoted path (`"a/x\tb"`): git quotes a name it cannot write plainly.
+    /// A quoted path (`"a/x\tb"`) that git's quoting does not read.
     QuotedPath,
     /// The names of a change disagree: `---` and `+++` name different files with no rename,
     /// or a section or a hunk names no file at all.
@@ -55,10 +55,23 @@ pub const Diagnostic = struct {
     message: []const u8 = "",
 };
 
-/// A path a patch names, let through by `inside`: relative, inside the tree, within
-/// `limits`. Only `inside` makes one, so the tree is handed no path its rules refuse.
-pub const Path = struct {
-    bytes: []const u8,
+/// A path a patch names, let through by `name.inside`.
+pub const Path = naming.Path;
+
+/// What stands at a path of a tree, as git tells it: a link, or a file its owner may run or not.
+pub const Mode = enum {
+    file,
+    executable,
+    link,
+
+    /// The digits git writes it with.
+    pub fn digits(mode: Mode) []const u8 {
+        return switch (mode) {
+            .file => "100644",
+            .executable => "100755",
+            .link => "120000",
+        };
+    }
 };
 
 /// One file's change.
@@ -68,11 +81,12 @@ pub const Change = struct {
     from: ?Path,
     /// The path written: null for a deleted file.
     to: ?Path,
-    /// Whether a created file is executable. A file written from another keeps that one's
-    /// permissions.
-    executable: bool = false,
-    /// The hunks, as parallax read them; none for a rename or copy with no change of text,
-    /// or an empty created file.
+    /// What the patch says stands at `from`, when it does.
+    old_mode: ?Mode = null,
+    /// What stands at `to` after it: what stood at `from` when the patch does not say.
+    new_mode: ?Mode = null,
+    /// The hunks, as parallax read them; none for a rename or copy with no change of text, a
+    /// change of mode, or an empty created file.
     file: parallax.patch.File,
 
     pub const Kind = enum { modify, create, delete, rename, copy };
@@ -129,11 +143,11 @@ fn readChanges(r: Reading, text: []const u8) Error!Patch {
         files += parsed.files.len;
         if (files > limits.files) return refuse(r, error.PatchTooLarge, "{d} files, above the {d} a patch may change", .{ files, limits.files });
         for (parsed.files) |file| {
-            const change = (try changeOf(r, file)) orelse continue;
+            const change = (try changeOf(r, arena, file)) orelse continue;
             switch (change.kind) {
                 .modify, .delete, .rename => {
                     const from = change.from.?.bytes; // safe: only a created file has no name to read
-                    if ((try changed.getOrPut(arena, from)).found_existing) return refuse(r, error.ChangedTwice, "{s} is changed twice: a patch holds one commit, as git format-patch writes it", .{from});
+                    if ((try changed.getOrPut(arena, from)).found_existing) return refuse(r, error.ChangedTwice, "{f} is changed twice: a patch holds one commit, as git format-patch writes it", .{naming.shown(from)});
                 },
                 .create, .copy => {},
             }
@@ -246,41 +260,66 @@ fn cutLine(text: []const u8) struct { []const u8, []const u8 } {
     return std.mem.cutScalar(u8, text, '\n') orelse .{ text, "" };
 }
 
-/// The change one of parallax's sections makes, or null for text that is no file's change
-/// (a mail's signature after the last hunk).
-fn changeOf(r: Reading, file: parallax.patch.File) Error!?Change {
-    var git: ?[]const u8 = null;
-    var created = false;
-    var executable = false;
-    var deleted = false;
-    var renamed: [2]?Path = .{ null, null };
-    var copied: [2]?Path = .{ null, null };
-    for (file.header) |line| {
-        if (startsWith(line, "diff --git ")) {
-            git = line;
-        } else if (git == null) {
+/// What git's header lines say of a file's change.
+const Header = struct {
+    /// The `diff --git` line.
+    git: ?[]const u8 = null,
+    created: bool = false,
+    deleted: bool = false,
+    old_mode: ?Mode = null,
+    new_mode: ?Mode = null,
+    renamed: [2]?Path = .{ null, null },
+    copied: [2]?Path = .{ null, null },
+
+    fn read(r: Reading, arena: Allocator, lines: []const []const u8) Error!Header {
+        var h: Header = .{};
+        for (lines) |line| {
+            if (startsWith(line, "diff --git ")) {
+                h.git = line;
+                continue;
+            }
             // Before a `diff --git`, a mail's diffstat or a message with no mail's first line:
             // binary or mode words there are prose.
-            continue;
-        } else if (startsWith(line, "GIT binary patch") or (startsWith(line, "Binary files ") and std.mem.endsWith(u8, line, " differ"))) {
-            return refuse(r, error.BinaryChange, "{s}: a binary change; only text hunks are applied", .{line});
-        } else if (startsWith(line, "old mode ") or startsWith(line, "new mode ")) {
-            return refuse(r, error.ModeChange, "{s}: `{s}`: a mode change is not applied", .{ git.?, line });
-        } else if (startsWith(line, "new file mode ")) {
-            executable = try regular(r, git.?, line["new file mode ".len..]);
-            created = true;
-        } else if (startsWith(line, "deleted file mode ")) {
-            deleted = true;
-        } else if (startsWith(line, "rename from ")) {
-            renamed[0] = try inside(r, line["rename from ".len..]);
-        } else if (startsWith(line, "rename to ")) {
-            renamed[1] = try inside(r, line["rename to ".len..]);
-        } else if (startsWith(line, "copy from ")) {
-            copied[0] = try inside(r, line["copy from ".len..]);
-        } else if (startsWith(line, "copy to ")) {
-            copied[1] = try inside(r, line["copy to ".len..]);
+            const git = h.git orelse continue;
+            if (startsWith(line, "GIT binary patch") or (startsWith(line, "Binary files ") and std.mem.endsWith(u8, line, " differ")))
+                return refuse(r, error.BinaryChange, "{s}: a binary change; only text hunks are applied", .{line});
+            try h.field(r, arena, git, line);
+        }
+        return h;
+    }
+
+    fn field(h: *Header, r: Reading, arena: Allocator, git: []const u8, line: []const u8) Error!void {
+        const cut = std.mem.cutPrefix;
+        if (cut(u8, line, "old mode ")) |mode| {
+            h.old_mode = try modeOf(r, git, mode);
+        } else if (cut(u8, line, "new mode ")) |mode| {
+            h.new_mode = try modeOf(r, git, mode);
+        } else if (cut(u8, line, "new file mode ")) |mode| {
+            h.new_mode = try modeOf(r, git, mode);
+            h.created = true;
+        } else if (cut(u8, line, "deleted file mode ")) |mode| {
+            h.old_mode = try modeOf(r, git, mode);
+            h.deleted = true;
+        } else if (cut(u8, line, "index ")) |rest| {
+            _, const mode = std.mem.cutScalar(u8, rest, ' ') orelse return;
+            // Written when the mode stays, and there alone.
+            h.old_mode = try modeOf(r, git, mode);
+        } else if (cut(u8, line, "rename from ")) |name| {
+            h.renamed[0] = try bare(r, arena, name);
+        } else if (cut(u8, line, "rename to ")) |name| {
+            h.renamed[1] = try bare(r, arena, name);
+        } else if (cut(u8, line, "copy from ")) |name| {
+            h.copied[0] = try bare(r, arena, name);
+        } else if (cut(u8, line, "copy to ")) |name| {
+            h.copied[1] = try bare(r, arena, name);
         }
     }
+};
+
+/// The change one of parallax's sections makes, or null for text that is no file's change
+/// (a mail's signature after the last hunk).
+fn changeOf(r: Reading, arena: Allocator, file: parallax.patch.File) Error!?Change {
+    const header: Header = try .read(r, arena, file.header);
     // git writes a file's names and its hunks together, or neither.
     if (file.old_name) |name| {
         if (file.hunks.len == 0) return refuse(r, error.MalformedHunk, "`--- {s}` with no hunk after its names", .{name});
@@ -288,61 +327,103 @@ fn changeOf(r: Reading, file: parallax.patch.File) Error!?Change {
         const hunk = file.hunks[0];
         return refuse(r, error.InconsistentNames, "hunk `@@ -{d},{d} +{d},{d} @@` with no `---` and `+++` before it: it names no file", .{ hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len });
     }
-    const old = if (file.old_name) |name| try named(r, name, "a/") else null;
-    const new = if (file.new_name) |name| try named(r, name, "b/") else null;
-    if (renamed[0] != null or renamed[1] != null or copied[0] != null or copied[1] != null) {
-        const rename = renamed[0] != null or renamed[1] != null;
-        const pair = if (rename) renamed else copied;
-        const from = pair[0] orelse return refuse(r, error.InconsistentNames, "{s}: a rename or copy with no `from` line", .{git.?});
-        const to = pair[1] orelse return refuse(r, error.InconsistentNames, "{s}: a rename or copy with no `to` line", .{git.?});
-        if (file.old_name != null and !same(old, from)) return refuse(r, error.InconsistentNames, "{s}: `---` names {s}, not {s}", .{ git.?, if (old) |o| o.bytes else "/dev/null", from.bytes });
-        if (file.new_name != null and !same(new, to)) return refuse(r, error.InconsistentNames, "{s}: `+++` names {s}, not {s}", .{ git.?, if (new) |n| n.bytes else "/dev/null", to.bytes });
+    if (header.old_mode) |old| if (header.new_mode) |new| {
+        if ((old == .link) != (new == .link)) return refuse(r, error.ModeChange, "{s}: a file that becomes a link, or a link a file, is a deletion and a creation", .{header.git.?}); // safe: modes are read after it
+    };
+    var change = (try kindOf(r, arena, file, header)) orelse return null;
+    change.old_mode = header.old_mode;
+    change.new_mode = header.new_mode;
+    return change;
+}
+
+/// A change's kind and names, by git's header and the `---` and `+++` lines.
+fn kindOf(r: Reading, arena: Allocator, file: parallax.patch.File, header: Header) Error!?Change {
+    const old = if (file.old_name) |name| try named(r, arena, name, "a/") else null;
+    const new = if (file.new_name) |name| try named(r, arena, name, "b/") else null;
+    const rename = header.renamed[0] != null or header.renamed[1] != null;
+    if (rename or header.copied[0] != null or header.copied[1] != null) {
+        const git = header.git.?; // safe: read past a `diff --git` line alone
+        const pair = if (rename) header.renamed else header.copied;
+        const from = pair[0] orelse return refuse(r, error.InconsistentNames, "{s}: a rename or copy with no `from` line", .{git});
+        const to = pair[1] orelse return refuse(r, error.InconsistentNames, "{s}: a rename or copy with no `to` line", .{git});
+        if (file.old_name != null and !same(old, from)) return refuse(r, error.InconsistentNames, "{s}: `---` names {f}, not {f}", .{ git, naming.shown(if (old) |o| o.bytes else "/dev/null"), naming.shown(from.bytes) });
+        if (file.new_name != null and !same(new, to)) return refuse(r, error.InconsistentNames, "{s}: `+++` names {f}, not {f}", .{ git, naming.shown(if (new) |n| n.bytes else "/dev/null"), naming.shown(to.bytes) });
         return .{ .kind = if (rename) .rename else .copy, .from = from, .to = to, .file = file };
     }
     if (file.old_name == null and file.new_name == null) {
-        // No `---`: a git header alone (an empty file created or deleted), or text that is no change.
-        const line = git orelse return null;
-        const name = try gitName(r, line);
-        if (created and !deleted) return .{ .kind = .create, .from = null, .to = name, .executable = executable, .file = file };
-        if (deleted and !created) return .{ .kind = .delete, .from = name, .to = null, .file = file };
-        return refuse(r, error.InconsistentNames, "{s}: a header that changes nothing a hunk carries", .{line});
+        // No `---`: a git header alone (an empty file created or deleted, a mode
+        // change), or text that is no change.
+        const line = header.git orelse return null;
+        const name = try gitName(r, arena, line);
+        if (header.created and !header.deleted) return .{ .kind = .create, .from = null, .to = name, .file = file };
+        if (header.deleted and !header.created) return .{ .kind = .delete, .from = name, .to = null, .file = file };
+        if (header.created or header.new_mode == null) return refuse(r, error.InconsistentNames, "{s}: a header that changes nothing a hunk carries", .{line});
+        return .{ .kind = .modify, .from = name, .to = name, .file = file };
     }
     if (old == null and new == null) return refuse(r, error.InconsistentNames, "/dev/null becomes /dev/null", .{});
-    if (old == null) return .{ .kind = .create, .from = null, .to = new, .executable = executable, .file = file };
+    if (old == null) return .{ .kind = .create, .from = null, .to = new, .file = file };
     if (new == null) return .{ .kind = .delete, .from = old, .to = null, .file = file };
-    if (!same(old, new.?)) return refuse(r, error.InconsistentNames, "`---` names {s} and `+++` {s}, with no rename", .{ old.?.bytes, new.?.bytes });
-    if (created or deleted) return refuse(r, error.InconsistentNames, "{s}: created or deleted, yet both names are files", .{git.?});
+    if (!same(old, new.?)) return refuse(r, error.InconsistentNames, "`---` names {f} and `+++` {f}, with no rename", .{ naming.shown(old.?.bytes), naming.shown(new.?.bytes) });
+    if (header.created or header.deleted) return refuse(r, error.InconsistentNames, "{s}: created or deleted, yet both names are files", .{header.git.?}); // safe: both are read after it
     return .{ .kind = .modify, .from = old, .to = new, .file = file };
 }
 
-/// Whether a created file's mode is an executable's. It is a regular file's; a link or a
-/// submodule is refused.
-fn regular(r: Reading, git: []const u8, mode: []const u8) Error!bool {
-    if (std.mem.eql(u8, mode, "100644")) return false;
-    if (std.mem.eql(u8, mode, "100755")) return true;
-    return refuse(r, error.ModeChange, "{s}: mode {s} is no regular file's", .{ git, mode });
+/// A file's or a link's mode. A submodule is a commit of another repository, and refused.
+fn modeOf(r: Reading, git: []const u8, digits: []const u8) Error!Mode {
+    for (std.enums.values(Mode)) |mode| if (std.mem.eql(u8, digits, mode.digits())) return mode;
+    return refuse(r, error.ModeChange, "{s}: mode {s} is no file's or link's", .{ git, digits });
 }
 
-/// The path of a `---` or `+++` name: `/dev/null` is null, any other starts with `prefix`.
-fn named(r: Reading, name: []const u8, prefix: []const u8) Error!?Path {
+/// The path of a `---` or `+++` name: `/dev/null` is null, any other starts with `prefix`,
+/// within its quotes when it has them.
+fn named(r: Reading, arena: Allocator, name: []const u8, prefix: []const u8) Error!?Path {
     if (std.mem.eql(u8, name, "/dev/null")) return null;
-    if (name.len != 0 and name[0] == '"') return refuse(r, error.QuotedPath, "{s}: a quoted name; write the patch with `git -c core.quotePath=false format-patch`, or rename the file", .{name});
-    if (!startsWith(name, prefix)) return refuse(r, error.InconsistentNames, "`{s}` is not `{s}…`: paths are read as git writes them", .{ name, prefix });
-    return try inside(r, name[prefix.len..]);
+    const plain = try unquoted(r, arena, name);
+    if (!startsWith(plain, prefix)) return refuse(r, error.InconsistentNames, "`{s}` is not `{s}…`: paths are read as git writes them", .{ name, prefix });
+    return try inside(r, plain[prefix.len..]);
 }
 
-/// The name a `diff --git a/<p> b/<p>` line gives a file whose two names are the same.
-fn gitName(r: Reading, line: []const u8) Error!Path {
+/// The path of a rename's or copy's line, which has no prefix.
+fn bare(r: Reading, arena: Allocator, name: []const u8) Error!Path {
+    return inside(r, try unquoted(r, arena, name));
+}
+
+/// The whole of `name`, out of its quotes when it has them.
+fn unquoted(r: Reading, arena: Allocator, name: []const u8) Error![]const u8 {
+    if (name.len == 0 or name[0] != '"') return name;
+    const read_name = try unquote(r, arena, name);
+    if (read_name.rest.len != 0) return refuse(r, error.QuotedPath, "{s}: a quoted name ends before the line does", .{name});
+    return read_name.name;
+}
+
+fn unquote(r: Reading, arena: Allocator, text: []const u8) Error!naming.Unquoted {
+    return naming.unquote(arena, text) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.BadQuote => refuse(r, error.QuotedPath, "{s}: no name as git quotes one", .{text}),
+    };
+}
+
+/// The name a `diff --git a/<p> b/<p>` line gives a file whose two names are the same, either
+/// of them in quotes. git tells two names without quotes apart by their being the same.
+fn gitName(r: Reading, arena: Allocator, line: []const u8) Error!Path {
     const rest = line["diff --git ".len..];
-    if (rest.len != 0 and rest[0] == '"') return refuse(r, error.QuotedPath, "{s}: a quoted name", .{line});
-    // `a/<p> b/<p>`: both halves the same length.
-    if (rest.len < "a/ b/".len or (rest.len - " ".len) % 2 != 0) return refuse(r, error.InconsistentNames, "{s}: no one name", .{line});
-    const half = (rest.len - " ".len) / 2;
-    const a = rest[0..half];
-    const b = rest[half + 1 ..];
-    if (rest[half] != ' ' or !startsWith(a, "a/") or !startsWith(b, "b/") or !std.mem.eql(u8, a[2..], b[2..]))
-        return refuse(r, error.InconsistentNames, "{s}: no one name", .{line});
-    return inside(r, a[2..]);
+    const no_name = "{s}: no one name";
+    const names: [2][]const u8 = if (rest.len != 0 and rest[0] == '"') names: {
+        const first = try unquote(r, arena, rest);
+        if (!startsWith(first.rest, " ")) return refuse(r, error.InconsistentNames, no_name, .{line});
+        break :names .{ first.name, try unquoted(r, arena, first.rest[1..]) };
+    } else if (std.mem.cut(u8, rest, " \"")) |halves|
+        .{ halves[0], try unquoted(r, arena, rest[halves[0].len + 1 ..]) }
+    else names: {
+        // `a/<p> b/<p>`: both halves the same length.
+        if (rest.len == 0 or (rest.len - 1) % 2 != 0) return refuse(r, error.InconsistentNames, no_name, .{line});
+        const half = (rest.len - 1) / 2;
+        if (rest[half] != ' ') return refuse(r, error.InconsistentNames, no_name, .{line});
+        break :names .{ rest[0..half], rest[half + 1 ..] };
+    };
+    if (!startsWith(names[0], "a/") or !startsWith(names[1], "b/") or !std.mem.eql(u8, names[0][2..], names[1][2..]))
+        return refuse(r, error.InconsistentNames, no_name, .{line});
+    return inside(r, names[0][2..]);
 }
 
 /// `raw` let through as a path inside the tree: the parser an untrusted path goes through.
@@ -350,19 +431,10 @@ fn inside(r: Reading, raw: []const u8) Error!Path {
     return aegis.input.Untrusted([]const u8).init(raw).parse(r, checkPath);
 }
 
-/// A path when it stays inside the tree: relative, no `.` or `..` or empty component, no
-/// backslash, colon or NUL, within `limits`.
 fn checkPath(r: Reading, path: []const u8) Error!Path {
-    if (path.len == 0 or path.len > limits.path_bytes) return refuse(r, error.PathOutsideTree, "`{s}` is no path inside the tree", .{path});
-    if (path[0] == '"') return refuse(r, error.QuotedPath, "`{s}`: a quoted name", .{path});
-    var depth: usize = 0;
-    var steps = std.mem.splitScalar(u8, path, '/');
-    while (steps.next()) |step| {
-        depth += 1;
-        if (depth > limits.path_depth or step.len == 0 or std.mem.eql(u8, step, ".") or std.mem.eql(u8, step, "..") or std.mem.findAny(u8, step, "\\:\x00") != null)
-            return refuse(r, error.PathOutsideTree, "`{s}` is no path inside the tree", .{path});
-    }
-    return .{ .bytes = path };
+    return naming.inside(path) catch |err| switch (err) {
+        error.PathOutsideTree => refuse(r, error.PathOutsideTree, "`{f}` is no path inside the tree", .{naming.shown(path)}),
+    };
 }
 
 fn startsWith(text: []const u8, prefix: []const u8) bool {

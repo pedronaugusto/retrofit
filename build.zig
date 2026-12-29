@@ -12,7 +12,7 @@ pub fn build(b: *std.Build) void {
 /// `upstream`'s tree with a package's own patches applied: every file in the directory
 /// `patches`, each a `.patch` as `git format-patch` writes it, in the byte order of
 /// their names (`0001-…`, `0002-…`), each hunk exactly where it says, or the build
-/// fails naming the patch, the file and the hunk. The upstream's hash pin proves the
+/// fails naming every patch, file and hunk that does not apply. The upstream's hash pin proves the
 /// upstream, and the tree this gives is the one the package compiles: upstream plus
 /// exactly those patches. `b` is the build of the package that names retrofit a
 /// dependency; the patches directory must exist when that build is configured, and a
@@ -148,7 +148,7 @@ fn orDot(path: []const u8) []const u8 {
 }
 
 /// What a build through `patched` compiles of retrofit.
-const package_inputs = [_][]const u8{ "build.zig", "src/input.zig", "src/main.zig", "src/place.zig", "src/series.zig", "src/tree.zig" };
+const package_inputs = [_][]const u8{ "build.zig", "src/hunks.zig", "src/input.zig", "src/main.zig", "src/name.zig", "src/place.zig", "src/series.zig", "src/tree.zig" };
 
 /// retrofit's development: its tests, a consumer's build through `patched`, and the
 /// gate. Run through bay.

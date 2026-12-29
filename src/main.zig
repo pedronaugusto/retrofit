@@ -1,7 +1,7 @@
 //! `retrofit <upstream> <out> <patches> <name>...`: the program `patched` runs on the
 //! build's host. It makes `out` the upstream's tree with each patch named, a file of the
-//! directory `patches`, applied in the order given, exactly; a patch that does not apply
-//! fails the build, naming the patch, the file and the hunk.
+//! directory `patches`, applied in the order given, exactly; patches that do not apply
+//! fail the build, naming each one's patch, file and hunk.
 
 const std = @import("std");
 const place = @import("place.zig");
@@ -18,8 +18,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     var diagnostic: tree.Diagnostic = .{};
     run(io, gpa, args[1], args[2], args[3], args[4..], &diagnostic) catch |err| {
-        const message = if (diagnostic.message.len == 0) try gpa.print("error: retrofit: {t}\n", .{err}) else try gpa.print("error: retrofit: {s} ({t})\n", .{ diagnostic.message, err });
-        try Io.File.stderr().writeStreamingAll(io, message);
+        try Io.File.stderr().writeStreamingAll(io, try tree.failure(gpa, diagnostic, @errorName(err)));
         return 1;
     };
     return 0;

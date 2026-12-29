@@ -162,15 +162,20 @@ test "a hunk line keeps its carriage return: line endings are bytes" {
     try testing.expectEqualStrings("two\r\n", lines[1].text);
 }
 
-test "binary and mode changes, paths out of the tree, quoted and mismatched names are refused by name" {
+test "a binary change, a mode of neither, paths out of the tree and mismatched names are refused by name" {
     try refused("diff --git a/x.png b/x.png\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 5\nMcmZQzWMXCj0002G0RR91\n\n", error.BinaryChange, "a binary change");
     try refused("diff --git a/x.png b/x.png\nindex 1111111..2222222 100644\nBinary files a/x.png and b/x.png differ\n", error.BinaryChange, "a binary change");
-    try refused("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n", error.ModeChange, "a mode change is not applied");
-    try refused("diff --git a/link b/link\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target\n\\ No newline at end of file\n", error.ModeChange, "mode 120000 is no regular file's");
+    try refused("diff --git a/sub b/sub\nnew file mode 160000\nindex 0000000..1111111\n--- /dev/null\n+++ b/sub\n@@ -0,0 +1 @@\n+Subproject commit 1\n", error.ModeChange, "mode 160000 is no file's or link's");
+    try refused("diff --git a/x b/x\nold mode 100644\nnew mode 120000\n", error.ModeChange, "a file that becomes a link, or a link a file, is a deletion and a creation");
+    try refused("diff --git a/x b/x\nold mode 100644\n", error.InconsistentNames, "a header that changes nothing");
     try refused("--- a/../etc/passwd\n+++ b/../etc/passwd\n@@ -1 +1 @@\n-a\n+b\n", error.PathOutsideTree, "`../etc/passwd` is no path inside the tree");
     try refused("--- a/c:/x\n+++ b/c:/x\n@@ -1 +1 @@\n-a\n+b\n", error.PathOutsideTree, "no path inside the tree");
     try refused("diff --git a/x b/y\nrename from x\nrename to ../y\n", error.PathOutsideTree, "`../y` is no path inside the tree");
-    try refused("--- \"a/t\\tb\"\n+++ \"b/t\\tb\"\n@@ -1 +1 @@\n-a\n+b\n", error.QuotedPath, "a quoted name");
+    try refused("--- \"a/../x\"\n+++ \"b/../x\"\n@@ -1 +1 @@\n-a\n+b\n", error.PathOutsideTree, "no path inside the tree");
+    try refused("--- \"a/\\056\\056/x\"\n+++ \"b/x\"\n@@ -1 +1 @@\n-a\n+b\n", error.PathOutsideTree, "`../x` is no path inside the tree");
+    try refused("--- \"a/x\\\\y\"\n+++ \"b/x\\\\y\"\n@@ -1 +1 @@\n-a\n+b\n", error.PathOutsideTree, "no path inside the tree");
+    try refused("--- \"a/x\n+++ \"b/x\n@@ -1 +1 @@\n-a\n+b\n", error.QuotedPath, "no name as git quotes one");
+    try refused("--- \"a/x\"y\n+++ \"b/x\"y\n@@ -1 +1 @@\n-a\n+b\n", error.QuotedPath, "a quoted name ends before the line does");
     try refused("--- a/x\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n", error.InconsistentNames, "`---` names x and `+++` y, with no rename");
     try refused("--- x\n+++ x\n@@ -1 +1 @@\n-a\n+b\n", error.InconsistentNames, "`x` is not `a/…`");
     try refused("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n", error.MalformedHunk, "line ");
@@ -225,5 +230,34 @@ test "a hunk with more lines than it counts is refused, and so is one that follo
         var patch = try read(text);
         defer patch.deinit();
         try expect.equal(2, patch.changes.len);
+    }
+}
+
+test "a name in git's quotes is the bytes it stands for, wherever a header has one" {
+    var patch = try read("--- \"a/t\\tb\"\n+++ \"b/t\\tb\"\n@@ -1 +1 @@\n-a\n+b\n" ++
+        "diff --git \"a/\\303\\251\" \"b/\\303\\251\"\nold mode 100644\nnew mode 100755\n" ++
+        "diff --git a/p q b/p q\nnew file mode 100644\n" ++
+        "diff --git \"a/one\\\"\" \"b/two\\n\"\nsimilarity index 100%\nrename from \"one\\\"\"\nrename to \"two\\n\"\n" ++
+        "diff --git a/s t b/s t\n--- a/s t\t\n+++ b/s t\t\n@@ -1 +1 @@\n-a\n+b\n");
+    defer patch.deinit();
+    const expected = [_][]const u8{ "t\tb", "\xc3\xa9", "p q", "two\n", "s t" };
+    try expect.equal(expected.len, patch.changes.len);
+    for (expected, patch.changes) |name, change| try testing.expectEqualStrings(name, change.path());
+    try testing.expectEqualStrings("one\"", patch.changes[3].from.?.bytes);
+}
+
+test "a change's modes are its header's, and a type changed is a deletion and a creation" {
+    var patch = try read("diff --git a/run b/run\nold mode 100644\nnew mode 100755\n" ++
+        "diff --git a/l b/l\ndeleted file mode 100644\n--- a/l\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n" ++
+        "diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+run\n\\ No newline at end of file\n" ++
+        "diff --git a/m b/m\nindex 1111111..2222222 120000\n--- a/m\n+++ b/m\n@@ -1 +1 @@\n-a\n+b\n");
+    defer patch.deinit();
+    const Expected = struct { series.Change.Kind, ?series.Mode, ?series.Mode };
+    const expected = [_]Expected{ .{ .modify, .file, .executable }, .{ .delete, .file, null }, .{ .create, null, .link }, .{ .modify, .link, null } };
+    try expect.equal(expected.len, patch.changes.len);
+    for (expected, patch.changes) |want, change| {
+        try expect.equal(want[0], change.kind);
+        try expect.equal(want[1], change.old_mode);
+        try expect.equal(want[2], change.new_mode);
     }
 }
