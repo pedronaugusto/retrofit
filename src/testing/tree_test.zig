@@ -579,6 +579,22 @@ test "a hunk whose lines stand at several places names the nearest, and one afte
     try f.refused(&.{"0001.patch"}, error.HunkFailed, "0001.patch: n.txt: hunk 1 `@@ -1,2 +1,1 @@` does not apply at line 1: line 2 is `y`, the patch expects `z`; the lines it expects stand at 2 places, line 3 the nearest");
 }
 
+test "two files of the upstream whose names are one to the output's file system are refused" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/a.h", "one\n");
+    var upstream = try f.tmp.dir.openDir(testing.io, "upstream", .{ .iterate = true });
+    defer upstream.close(testing.io);
+    // The output has one of the name before the tree is written, as such a file system does.
+    try f.write("out/a.h", "another\n");
+    var out = try f.tmp.dir.openDir(testing.io, "out", .{});
+    defer out.close(testing.io);
+    var diagnostic: tree.Diagnostic = .{};
+    try expect.failure(error.FileExists, tree.make(testing.io, f.arena.allocator(), upstream, out, &.{}, &diagnostic));
+    try testing.expectEqualStrings("a.h and another name of the patched tree are one to this file system", diagnostic.message);
+    try testing.expectEqualStrings("another\n", try f.read("out/a.h"));
+}
+
 test "a link is made, given another target, moved and deleted, and a file becomes one" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var f: Fixture = try .init();

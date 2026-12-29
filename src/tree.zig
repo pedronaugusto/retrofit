@@ -437,16 +437,9 @@ pub const Tree = struct {
             try out.createDirPath(t.io, at);
             try permit(t.io, out, at, true);
         }
-        // An unchanged file first: it stands alone under its name in the folder it is from.
-        for ([_]bool{ true, false }) |unchanged| for (t.entries.keys(), t.entries.values()) |path, entry| switch (entry) {
+        for (t.entries.keys(), t.entries.values()) |path, entry| switch (entry) {
             .link => {},
-            .file => |file| {
-                const stays = switch (file.content) {
-                    .folder => |from| std.mem.eql(u8, from, path),
-                    .bytes => false,
-                };
-                if (stays == unchanged) try t.writeFile(out, path, file, stays);
-            },
+            .file => |file| try t.writeFile(out, path, file),
         };
         for (t.entries.keys(), t.entries.values()) |path, entry| switch (entry) {
             .file => {},
@@ -454,20 +447,18 @@ pub const Tree = struct {
         };
     }
 
-    /// Writes one file. `alone` says no other name of the tree can be the same one to the file
-    /// system, which may take two that differ in their case for one.
-    fn writeFile(t: *const Tree, out: Io.Dir, path: []const u8, file: File, alone: bool) Error!void {
+    /// Writes one file, unless its name is there: the file system may take two that differ in
+    /// their case for one.
+    fn writeFile(t: *const Tree, out: Io.Dir, path: []const u8, file: File) Error!void {
         errdefer explain(t.gpa, t.diagnostic, "{f} cannot be written in the patched tree", .{naming.shown(path)});
         const at = try t.native(path);
         const executable = try t.isExecutable(file);
         const permissions: Io.File.Permissions = if (executable) .executable_file else .default_file;
         switch (file.content) {
             .folder => |from| {
-                if (!alone) {
-                    if (out.statFile(t.io, at, .{ .follow_symlinks = false })) |_| return t.taken(path) else |err| switch (err) {
-                        error.FileNotFound => {},
-                        else => |e| return e,
-                    }
+                if (out.statFile(t.io, at, .{ .follow_symlinks = false })) |_| return t.taken(path) else |err| switch (err) {
+                    error.FileNotFound => {},
+                    else => |e| return e,
                 }
                 try t.dir.get().copyFile(try t.native(from), out, at, t.io, .{ .permissions = permissions });
             },
@@ -499,7 +490,7 @@ pub const Tree = struct {
                     else => |e| return e,
                 };
                 if (options.copies_for_links) switch (end) {
-                    .file => |file| return t.writeFile(out, path, file, false),
+                    .file => |file| return t.writeFile(out, path, file),
                     .directory, .nothing => {},
                 };
                 return refuse(t.gpa, t.diagnostic, err, "{f} is a link, which this system does not let its user make: on Windows, turn on Developer Mode or build as an administrator", .{naming.shown(path)});
