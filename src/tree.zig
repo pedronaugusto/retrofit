@@ -88,10 +88,18 @@ pub const Findings = struct {
     arena: Allocator,
     lines: std.ArrayList([]const u8) = .empty,
     first: ?Error = null,
+    /// A line for each hunk that is put at the one place its lines stand, not where it says:
+    /// for who edits its patch, as `Failed.left_out` has it.
+    moved: std.ArrayList([]const u8) = .empty,
 
     pub fn add(f: *Findings, err: Error, comptime format: []const u8, args: anytype) Allocator.Error!void {
         try f.lines.append(f.arena, try f.arena.print(format, args));
         if (f.first == null) f.first = err;
+    }
+
+    /// Whether everything applied exactly where it says.
+    pub fn isExact(f: *const Findings) bool {
+        return f.first == null and f.moved.items.len == 0;
     }
 
     /// Fails as the first finding does, with a line for each in the message, or not at all.
@@ -283,7 +291,9 @@ pub const Tree = struct {
         /// The tree goes on as the patch once left it, as near as can be told, so that the
         /// patches after it are held to that. It is never written out.
         assumed,
-        /// What does not apply is left out: hunks one by one, any other change whole.
+        /// What does not apply is left out: hunks one by one, any other change whole. A hunk
+        /// whose lines only moved, and stand at one place in the file, is put there and said to
+        /// be. The tree is a person's to look at before a patch is written of it.
         left_out,
     };
 
@@ -376,10 +386,15 @@ pub const Tree = struct {
             const result = try hunks.apply(t.arena, base, change.file.hunks);
             for (result.failures) |miss| {
                 const hunk = miss.hunk;
-                try findings.add(error.HunkFailed, "{s}: {f}: hunk {d} `@@ -{d},{d} +{d},{d} @@` does not apply at line {d}: {s}", .{ name, naming.shown(change.path()), miss.number, hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, hunk.old_start, miss.why });
+                const line = try findings.arena.print("{s}: {f}: hunk {d} `@@ -{d},{d} +{d},{d} @@` does not apply at line {d}: {s}", .{ name, naming.shown(change.path()), miss.number, hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, hunk.old_start, miss.why });
+                if (failed == .left_out and miss.moved) {
+                    try findings.moved.append(findings.arena, line);
+                    continue;
+                }
+                try findings.add(error.HunkFailed, "{s}", .{line});
+                whole = false;
             }
-            whole = result.failures.len == 0;
-            text = if (whole or failed == .assumed) result.text else result.applied;
+            text = if (result.failures.len == 0 or failed == .assumed) result.text else result.applied;
         }
         const to = (change.to orelse {
             if (!whole) return .unknown;

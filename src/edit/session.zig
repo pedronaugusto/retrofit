@@ -3,6 +3,10 @@
 //! `edit` writes the tree the series makes up to a patch into a folder, and `renew` writes that
 //! patch as what makes the folder's tree of the one before it, then renews those after it. The
 //! record beside the tree says which patch it is of, and what it was made from and as.
+//!
+//! Renewed patches take the old ones' places all or none, however `renew` ends: they are written
+//! into a folder beside the tree, which is given its last name once it holds every one, and
+//! moved into the series from there. What finds a folder of that name moves what it still holds.
 
 const std = @import("std");
 const aegis = @import("aegis");
@@ -29,13 +33,24 @@ pub const Error = write.Error || Io.Dir.CreateDirPathOpenError || Io.Dir.RenameE
     PatchNotExact,
 };
 
-/// The folder's entries: the tree, the record beside it, and a patch being written.
+/// The folder's entries: the tree, the record beside it, the renewed patches and their record
+/// being written, and the same once all are.
 const tree_path = "tree";
 const record_path = "editing";
-const written_path = "written.patch";
+const writing_path = "renewing";
+const written_path = "renewed";
 const record_bytes: aegis.units.Bytes(u64) = .fromRaw(4096);
 
 const Digest = [64]u8;
+
+/// Whether `name` is one a patch of a series has: a file's name that ends in `.patch`.
+fn isPatchName(name: []const u8) bool {
+    if (!std.mem.endsWith(u8, name, ".patch") or std.mem.findAny(u8, name, "/\n") != null) return false;
+    _ = naming.inside(name) catch |err| switch (err) {
+        error.PathOutsideTree => return false,
+    };
+    return true;
+}
 
 /// What the tree in the folder is.
 const Record = struct {
@@ -48,6 +63,7 @@ const Record = struct {
     fn parse(_: void, text: []const u8) error{BadRecord}!Record {
         var lines = std.mem.splitScalar(u8, text, '\n');
         const patch = std.mem.cutPrefix(u8, lines.next() orelse return error.BadRecord, "patch ") orelse return error.BadRecord;
+        if (!isPatchName(patch)) return error.BadRecord;
         return .{
             .patch = patch,
             .before = try digestOf(lines.next(), "before "),
@@ -107,17 +123,15 @@ pub const Session = struct {
     }
 
     /// Lays out the tree with the series applied up to the patch `named`, which may be a new one,
-    /// or to the first that does not apply. What of that patch does not apply is left out, and
-    /// said.
+    /// or to the first that does not apply. A hunk of that patch whose lines stand at one other
+    /// place is put there, what else of it does not apply is left out, and both are said.
     pub fn edit(s: *const Session, named: ?[]const u8) Error!void {
+        try s.finish();
         const read = try s.readSeries();
         const start = try s.readUpstream();
         const name = named orelse try s.firstFailing(&start, read) orelse
             return s.refuse(error.NothingToEdit, "every patch applies: name the one to edit after `--`, or a new one by the place it takes in the series, as `-- 0001-what-it-fixes.patch`", .{});
-        if (!std.mem.endsWith(u8, name, ".patch") or std.mem.findAny(u8, name, "/\n") != null) return s.refuse(error.BadPatchName, "{f} is no name of a patch: a file's name that ends in .patch", .{naming.shown(name)});
-        _ = naming.inside(name) catch |err| switch (err) {
-            error.PathOutsideTree => return s.refuse(error.BadPatchName, "{f} is no name of a patch", .{naming.shown(name)}),
-        };
+        if (!isPatchName(name)) return s.refuse(error.BadPatchName, "{f} is no name of a patch: a file's name that ends in .patch", .{naming.shown(name)});
         try s.mayReplace();
 
         const before = try s.applyBefore(start, read, name);
@@ -130,6 +144,7 @@ pub const Session = struct {
             try laid.tree.write(out, .{ .copies_for_links = false });
         }
         try s.remember(.{ .patch = name, .before = try s.digestOf(&before, .all), .laid = try s.digestOf(&laid.tree, .on_disk) });
+        for (laid.misses.moved.items) |line| try s.says.print("moved: {s}\n", .{line});
         for (laid.misses.lines.items) |line| try s.says.print("left out: {s}\n", .{line});
         try s.says.print("{s} is laid out in {s}/{s}: edit it there, then renew\n", .{ name, s.folder_name, tree_path });
     }
@@ -217,7 +232,12 @@ pub const Session = struct {
     }
 
     fn remember(s: *const Session, record: Record) Error!void {
-        try s.folder.get().writeFile(s.io, .{ .sub_path = record_path, .data = try s.arena.print("patch {s}\nbefore {s}\ntree {s}\n", .{ record.patch, &record.before, &record.laid }) });
+        try s.folder.get().writeFile(s.io, .{ .sub_path = record_path, .data = try s.textOf(record) });
+    }
+
+    /// `record` as `Record.parse` reads it.
+    fn textOf(s: *const Session, record: Record) Allocator.Error![]const u8 {
+        return s.arena.print("patch {s}\nbefore {s}\ntree {s}\n", .{ record.patch, &record.before, &record.laid });
     }
 
     /// What of a file's mode a digest holds.
@@ -252,11 +272,13 @@ pub const Session = struct {
         return std.fmt.bytesToHex(digest, .lower);
     }
 
-    const Written = struct { name: []const u8, text: []const u8, files: usize };
+    /// A patch written anew, and what of the old one was put at another place for it.
+    const Written = struct { name: []const u8, text: []const u8, files: usize, moved: []const []const u8 = &.{} };
 
     /// Writes the patch laid out as what makes the folder's tree, and those after it anew where
     /// the change moves them. Nothing is written when any of it is refused.
     pub fn renew(s: *const Session) Error!void {
+        try s.finish();
         const record = try s.recall() orelse return s.refuse(error.NothingToEdit, "no patch is laid out in {s}: edit lays one out", .{s.folder_name});
         const read = try s.readSeries();
         const start = try s.readUpstream();
@@ -275,18 +297,18 @@ pub const Session = struct {
         if (std.mem.eql(u8, &digest, &record.before)) return s.refuse(error.NoChange, "the tree is what it is without {s}: a patch changes something, so delete it if it is not needed", .{record.patch});
 
         var written: std.ArrayList(Written) = .empty;
-        const kept = old != null and laid.misses.first == null and std.mem.eql(u8, &digest, &try s.digestOf(&laid.tree, .all));
+        const kept = old != null and laid.misses.isExact() and std.mem.eql(u8, &digest, &try s.digestOf(&laid.tree, .all));
         if (!kept) try written.append(s.arena, try s.compose(record.patch, old, &before, &edited));
         const after = read[placeOf(read, record.patch) + @intFromBool(old != null) ..];
         // Without the patch as it was, nothing says what those after it were written over.
-        const next = try s.renewAfter(after, if (laid.misses.first == null) laid.tree else null, edited, &written);
+        const next = try s.renewAfter(after, if (laid.misses.isExact()) laid.tree else null, edited, &written);
 
-        // Worked out first, so that little is left to fail once a patch is replaced.
-        const renewed: Record = .{ .patch = record.patch, .before = record.before, .laid = try s.digestOf(&edited, .on_disk) };
-        for (written.items) |patch| try s.replace(patch);
-        try s.remember(renewed);
+        try s.publish(written.items, .{ .patch = record.patch, .before = record.before, .laid = try s.digestOf(&edited, .on_disk) });
         if (kept) try s.says.print("{s} is as it was\n", .{record.patch});
-        for (written.items) |patch| try s.says.print("{s} is written: {d} {s} changed\n", .{ patch.name, patch.files, @as([]const u8, if (patch.files == 1) "file" else "files") });
+        for (written.items) |patch| {
+            for (patch.moved) |line| try s.says.print("moved: {s}\n", .{line});
+            try s.says.print("{s} is written: {d} {s} changed\n", .{ patch.name, patch.files, @as([]const u8, if (patch.files == 1) "file" else "files") });
+        }
         const stopped = next orelse return s.says.writeAll("the series applies\n");
         for (stopped.why) |line| try s.says.print("{s}\n", .{line});
         try s.says.print("{s} no longer applies, and it and what comes after it are as they were: edit it next\n", .{stopped.name});
@@ -296,7 +318,8 @@ pub const Session = struct {
     const Stopped = struct { name: []const u8, why: []const []const u8 };
 
     /// Holds each patch of `after` to the new tree in turn, and adds the ones that had to be
-    /// written anew. `was` is the old tree before them, when it is known.
+    /// written anew. `was` is the old tree before them, when it is known: a change is merged by
+    /// it. Without it a patch is taken when all that does not apply where it says only moved.
     fn renewAfter(s: *const Session, after: []const tree.Read, was: ?Tree, is: Tree, written: *std.ArrayList(Written)) Error!?Stopped {
         var old_before = was;
         var new_before = is;
@@ -309,12 +332,15 @@ pub const Session = struct {
             var held = try new_before.clone();
             var findings: tree.Findings = .{ .arena = s.arena };
             try held.apply(patch.name, changes, .left_out, &findings);
-            if (findings.first != null) {
-                const stopped: Stopped = .{ .name = patch.name, .why = findings.lines.items };
-                const then = old_after orelse return stopped;
-                held = try s.merged(&old_before.?, &then, &new_before, patch.name, changes) orelse return stopped; // safe: the tree after it is of the one before
+            if (!findings.isExact()) {
+                const stopped: Stopped = .{ .name = patch.name, .why = try std.mem.concat(s.arena, []const u8, &.{ findings.moved.items, findings.lines.items }) };
+                if (old_after) |then| {
+                    held = try s.merged(&old_before.?, &then, &new_before, patch.name, changes) orelse return stopped; // safe: the tree after it is of the one before
+                } else if (findings.first != null) return stopped;
                 if (std.mem.eql(u8, &try s.digestOf(&held, .all), &try s.digestOf(&new_before, .all))) return .{ .name = patch.name, .why = try s.arena.dupe([]const u8, &.{"the edited tree has all of its change already: delete the patch"}) };
-                try written.append(s.arena, try s.compose(patch.name, patch, &new_before, &held));
+                var composed = try s.compose(patch.name, patch, &new_before, &held);
+                if (old_after == null) composed.moved = findings.moved.items;
+                try written.append(s.arena, composed);
             }
             old_before = old_after;
             new_before = held;
@@ -322,12 +348,12 @@ pub const Session = struct {
         return null;
     }
 
-    /// The tree `before` with `changes` applied, or null when they do not apply.
+    /// The tree `before` with `changes` applied, each where it says, or null when they do not.
     fn applied(s: *const Session, before: Tree, name: []const u8, changes: []const series.Change) Error!?Tree {
         var t = try before.clone();
         var findings: tree.Findings = .{ .arena = s.arena };
         try t.apply(name, changes, .left_out, &findings);
-        return if (findings.first == null) t else null;
+        return if (findings.isExact()) t else null;
     }
 
     /// The change that made `old_after` of `old_before`, made over `new_before` by merging each
@@ -389,11 +415,61 @@ pub const Session = struct {
         return .{ .name = name, .text = text, .files = files };
     }
 
-    /// Puts a patch in the place of the old one whole.
-    fn replace(s: *const Session, patch: Written) Error!void {
-        errdefer tree.explain(s.gpa, s.diagnostic, "{s} cannot be written", .{patch.name});
-        try s.folder.get().writeFile(s.io, .{ .sub_path = written_path, .data = patch.text });
-        try s.folder.get().rename(written_path, s.patches.get(), patch.name, s.io);
+    /// Puts the patches `written` in the series and `record` beside the tree, all or none: until
+    /// the folder that holds them has its last name the series is as it was, and from then on
+    /// `finish` has all it needs.
+    fn publish(s: *const Session, written: []const Written, record: Record) Error!void {
+        const folder = s.folder.get();
+        {
+            errdefer tree.explain(s.gpa, s.diagnostic, "the renewed patches cannot be written in {s}", .{s.folder_name});
+            var out = try folder.createDirPathOpen(s.io, writing_path, .{});
+            {
+                // Closed before it is renamed: Windows renames no folder that is open.
+                defer out.close(s.io);
+                for (written) |patch| try out.writeFile(s.io, .{ .sub_path = patch.name, .data = patch.text });
+                try out.writeFile(s.io, .{ .sub_path = record_path, .data = try s.textOf(record) });
+            }
+            try folder.rename(writing_path, folder, written_path, s.io);
+        }
+        _ = try s.place();
+    }
+
+    /// Finishes what an earlier `renew` was stopped in: the patches it had all written are moved
+    /// into the series, and what it had written of others is dropped.
+    fn finish(s: *const Session) Error!void {
+        try s.folder.get().deleteTree(s.io, writing_path);
+        if (try s.place()) try s.says.writeAll("a renewing that was cut short is finished: its patches are in the series\n");
+    }
+
+    /// Moves the renewed patches into the series, each whole over the old one, and then their
+    /// record. False when there are none.
+    fn place(s: *const Session) Error!bool {
+        const folder = s.folder.get();
+        var names: std.ArrayList([]const u8) = .empty;
+        {
+            var from = folder.openDir(s.io, written_path, .{ .iterate = true }) catch |err| switch (err) {
+                error.FileNotFound => return false,
+                else => |e| return e,
+            };
+            defer from.close(s.io);
+            var entries = from.iterate();
+            while (try entries.next(s.io)) |entry| {
+                if (std.mem.eql(u8, entry.name, record_path)) continue;
+                if (!isPatchName(entry.name)) return s.refuse(error.BadPatchName, "{f} in {s}/{s} is no patch: delete it", .{ naming.shown(entry.name), s.folder_name, written_path });
+                try names.append(s.arena, try s.arena.dupe(u8, entry.name));
+            }
+            for (try write.sorted(s.arena, names.items)) |name| {
+                errdefer tree.explain(s.gpa, s.diagnostic, "{s} is written, and cannot be put in the series: the next edit or renew puts it there", .{name});
+                try from.rename(name, s.patches.get(), name, s.io);
+            }
+            from.rename(record_path, folder, record_path, s.io) catch |err| switch (err) {
+                // Moved before what stopped the last one.
+                error.FileNotFound => {},
+                else => |e| return e,
+            };
+        }
+        try folder.deleteTree(s.io, written_path);
+        return true;
     }
 };
 

@@ -229,6 +229,16 @@ const Fixture = struct {
         }
     }
 
+    /// Renews with the `nth` rename refused, which has to fail and say `message`.
+    fn stopped(f: *Fixture, nth: u32, message: []const u8) !void {
+        const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .dirRename, .n = nth } }, .fault = .{ .fail = error.AccessDenied } }} });
+        defer fio.deinit();
+        var says: Io.Writer.Discarding = .init(&.{});
+        var diagnostic: tree.Diagnostic = .{};
+        try expect.failure(error.AccessDenied, f.run(fio.io(), f.arena.allocator(), &says.writer, &diagnostic, .renew));
+        try testing.expectEqualStrings(message, diagnostic.message);
+    }
+
     /// `head` and one hunk of a.c, from `was` to `is`, the words around the hunk as given.
     fn patch(f: *Fixture, before: []const u8, was: []const u8, is: []const u8, hunk: []const u8, after: []const u8) ![]const u8 {
         var ids: [2]binary.IdBuffer = undefined;
@@ -378,20 +388,91 @@ test "a patch before the one to edit has to apply, and one of several mails is n
     try f.refused(.renew, error.BadPatchName, "0001-one.patch holds 2 mails");
 }
 
-test "a patch that cannot be put in its place leaves the series as it was" {
+test "renewed patches that cannot be written whole leave the series as it was" {
     var f: Fixture = try .init();
     defer f.deinit();
     try f.does(.{ .edit = "0001-one.patch" });
     try f.write("work/tree/a.c", try f.lines(&.{.{ 2, "TWO\n" }}));
-    const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .dirRename, .n = 1 } }, .fault = .{ .fail = error.AccessDenied } }} });
-    defer fio.deinit();
-    var says: Io.Writer.Discarding = .init(&.{});
-    var diagnostic: tree.Diagnostic = .{};
-    try expect.failure(error.AccessDenied, f.run(fio.io(), f.arena.allocator(), &says.writer, &diagnostic, .renew));
-    try testing.expectEqualStrings("0001-one.patch cannot be written", diagnostic.message);
+    try f.stopped(1, "the renewed patches cannot be written in work");
     try testing.expectEqualStrings(Fixture.one, try f.read("patches/0001-one.patch"));
     try f.does(.renew);
+    try testing.expectEqualStrings("0001-one.patch is written: 1 file changed\nthe series applies\n", f.says);
     try testing.expect(std.mem.find(u8, try f.read("patches/0001-one.patch"), "+TWO\n") != null);
+}
+
+test "a renewing stopped between two patches is finished by the next step, whichever it is" {
+    for ([_]Fixture.Verb{ .renew, .{ .edit = "0003-three.patch" } }) |verb| {
+        var f: Fixture = try .init();
+        defer f.deinit();
+        try f.does(.{ .edit = "0001-one.patch" });
+        try f.write("work/tree/a.c", try f.lines(&.{ .{ 1, "0\n1\n" }, .{ 2, "two\n" } }));
+        // The folder is given its last name, the first patch is moved, and the second is not.
+        try f.stopped(3, "0002-two.patch is written, and cannot be put in the series: the next edit or renew puts it there");
+        try testing.expect(std.mem.find(u8, try f.read("patches/0001-one.patch"), "+0\n") != null);
+        try testing.expectEqualStrings(Fixture.two, try f.read("patches/0002-two.patch"));
+
+        try f.does(verb);
+        const done = "a renewing that was cut short is finished: its patches are in the series\n";
+        try testing.expectEqualStrings(if (verb == .renew) done ++ "0001-one.patch is as it was\nthe series applies\n" else done ++ "0003-three.patch is laid out in work/tree: edit it there, then renew\n", f.says);
+        try testing.expect(std.mem.find(u8, try f.read("patches/0002-two.patch"), "@@ -8,7 +8,7 @@") != null);
+        try testing.expect(std.mem.find(u8, try f.read("patches/0003-three.patch"), "@@ -19,3 +19,4 @@") != null);
+        try expect.failure(error.FileNotFound, f.tmp.dir.statFile(testing.io, "work/renewed", .{}));
+    }
+}
+
+test "the folder names no patch out of the series" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    const digest: [64]u8 = @splat('0');
+    try f.write("work/editing", try f.arena.allocator().print("patch ../0001-one.patch\nbefore {s}\ntree {s}\n", .{ &digest, &digest }));
+    try f.refused(.renew, error.NothingToEdit, "no patch is laid out in work");
+    try f.write("work/renewed/notes.txt", "mine\n");
+    try f.refused(.renew, error.BadPatchName, "notes.txt in work/renewed is no patch");
+    try testing.expectEqualStrings("mine\n", try f.read("work/renewed/notes.txt"));
+}
+
+test "after a moved pin, a hunk whose lines stand at one other place is put there and said, in every patch" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    const texts = [_][]const u8{
+        try f.lines(&.{.{ 1, "0\n1\n" }}),
+        try f.lines(&.{ .{ 1, "0\n1\n" }, .{ 2, "two\n" } }),
+        try f.lines(&.{ .{ 1, "0\n1\n" }, .{ 2, "two\n" }, .{ 10, "ten\n" } }),
+        try f.lines(&.{ .{ 1, "0\n1\n" }, .{ 2, "two\n" }, .{ 10, "ten\n" }, .{ 20, "20\n21\n" } }),
+    };
+    try f.write("upstream/a.c", texts[0]);
+    try f.does(.{ .edit = null });
+    try testing.expectEqualStrings("moved: 0001-one.patch: a.c: hunk 1 `@@ -1,5 +1,5 @@` does not apply at line 1: line 1 is `0`, the patch expects `1`; the lines it expects stand at line 2\n" ++
+        "0001-one.patch is laid out in work/tree: edit it there, then renew\n", f.says);
+    try testing.expectEqualStrings(texts[1], try f.read("work/tree/a.c"));
+    try f.does(.renew);
+    try testing.expectEqualStrings("0001-one.patch is written: 1 file changed\n" ++
+        "moved: 0002-two.patch: a.c: hunk 1 `@@ -7,7 +7,7 @@` does not apply at line 7: line 7 is `6`, the patch expects `7`; the lines it expects stand at line 8\n" ++
+        "0002-two.patch is written: 1 file changed\n" ++
+        "moved: 0003-three.patch: a.c: hunk 1 `@@ -18,3 +18,4 @@` does not apply at line 18: line 18 is `17`, the patch expects `18`; the lines it expects stand at line 19\n" ++
+        "0003-three.patch is written: 1 file changed\nthe series applies\n", f.says);
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "patches/0001-one.patch", try f.patch(Fixture.head, texts[0], texts[1], "@@ -1,6 +1,6 @@\n 0\n 1\n-2\n+two\n 3\n 4\n 5\n", Fixture.tail) },
+        .{ "patches/0002-two.patch", try f.patch("", texts[1], texts[2], "@@ -8,7 +8,7 @@ two\n 7\n 8\n 9\n-10\n+ten\n 11\n 12\n 13\n", "") },
+        .{ "patches/0003-three.patch", try f.patch("", texts[2], texts[3], "@@ -19,3 +19,4 @@ ten\n 18\n 19\n 20\n+21\n", "") },
+    }) |file| try testing.expectEqualStrings(file[1], try f.read(file[0]));
+}
+
+test "a hunk whose lines stand at two places, or out of the order of the others, is left to be made by hand" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    const text = try std.mem.concat(f.arena.allocator(), u8, &.{ try f.lines(&.{.{ 6, "6\n6.5\n" }}), "7\n8\n9\n10\n11\n12\n13\n" });
+    try f.write("upstream/a.c", text);
+    try f.does(.{ .edit = null });
+    try testing.expect(std.mem.startsWith(u8, f.says, "left out: 0002-two.patch: a.c: hunk 1 `@@ -7,7 +7,7 @@` does not apply at line 7: line 7 is `6.5`, the patch expects `7`; the lines it expects stand at 2 places, line 8 the nearest\n"));
+    try testing.expectEqualStrings(try std.mem.replaceOwned(u8, f.arena.allocator(), text, "\n2\n", "\ntwo\n"), try f.read("work/tree/a.c"));
+
+    // The first hunk's lines stand below the second's, which applies where it says.
+    try f.write("upstream/a.c", "a\nb\nc\nd\ne\nf\ng\nh\nX\nY\n");
+    try f.write("patches/0001-one.patch", Fixture.names ++ "--- a/a.c\n+++ b/a.c\n@@ -1,2 +1,2 @@\n X\n-Y\n+y\n@@ -5,3 +5,3 @@\n e\n-f\n+F\n g\n");
+    try f.does(.{ .edit = null });
+    try testing.expect(std.mem.startsWith(u8, f.says, "left out: 0001-one.patch: a.c: hunk 1 "));
+    try testing.expectEqualStrings("a\nb\nc\nd\ne\nF\ng\nh\nX\nY\n", try f.read("work/tree/a.c"));
 }
 
 test "memory that runs out while a patch is laid out or renewed is said" {
@@ -403,6 +484,7 @@ test "memory that runs out while a patch is laid out or renewed is said" {
             switch (verb) {
                 .edit => try fixture.tmp.dir.deleteTree(testing.io, "work"),
                 .renew => {
+                    for ([_][]const u8{ "work/renewing", "work/renewed" }) |path| try fixture.tmp.dir.deleteTree(testing.io, path);
                     try fixture.write("patches/0001-one.patch", Fixture.one);
                     try fixture.write("patches/0002-two.patch", Fixture.two);
                     try fixture.write("patches/0003-three.patch", Fixture.three);

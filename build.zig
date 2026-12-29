@@ -54,11 +54,11 @@ pub fn patched(b: *std.Build, upstream: std.Build.LazyPath, patches: std.Build.L
 pub const Editing = struct {
     /// Lays out the upstream with the series applied up to the patch named after `--`,
     /// which may be a new one, in `tree` in the folder: `zig build edit -- 0002-why.patch`.
-    /// With none named it is the first patch that does not apply, without the hunks that
-    /// do not, which are printed.
+    /// With none named it is the first patch that does not apply. Its hunks whose lines only
+    /// moved are put where they stand, and others that do not apply left out: both are printed.
     edit: *std.Build.Step,
     /// Writes the patch laid out as what makes the folder's tree, its message kept, and
-    /// after it each patch the change moves.
+    /// after it each patch the change moves: into the series together, or none of them.
     renew: *std.Build.Step,
 };
 

@@ -579,6 +579,14 @@ test "a hunk whose lines stand at several places names the nearest, and one afte
     try f.refused(&.{"0001.patch"}, error.HunkFailed, "0001.patch: n.txt: hunk 1 `@@ -1,2 +1,1 @@` does not apply at line 1: line 2 is `y`, the patch expects `z`; the lines it expects stand at 2 places, line 3 the nearest");
 }
 
+test "a hunk after one that leaves a line with no newline is the one that does not apply" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/n.txt", "1\n2\n");
+    try f.write("patches/0001.patch", "--- a/n.txt\n+++ b/n.txt\n@@ -2 +2 @@\n-2\n+two\n\\ No newline at end of file\n@@ -2,0 +3 @@\n+3\n");
+    try f.refused(&.{"0001.patch"}, error.HunkFailed, "0001.patch: n.txt: hunk 2 `@@ -2,0 +3,1 @@` does not apply at line 2: it writes a line after one with no newline at its end");
+}
+
 test "what a program prints of a patch holds no control character" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

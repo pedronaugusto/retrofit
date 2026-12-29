@@ -1,6 +1,7 @@
 //! A file's hunks applied to its text, each exactly where it says, with no fuzz and no offset.
 //! When one does not apply, every hunk of the file is held to the text on its own, so one run
-//! says all there is to mend, and where in the text the lines a hunk expects do stand.
+//! says all there is to mend, and where in the text the lines a hunk expects do stand. For who
+//! edits the patch there is also the text with what applies, and with the hunks that only moved.
 
 const std = @import("std");
 const parallax = @import("parallax");
@@ -17,6 +18,8 @@ pub const Failure = struct {
     number: usize,
     hunk: Hunk,
     why: []const u8,
+    /// Whether `Result.applied` has it at the one place in the file its lines stand.
+    moved: bool,
 };
 
 pub const Result = struct {
@@ -24,7 +27,8 @@ pub const Result = struct {
     /// near as can be told, for the patches after it to be held to, and never written out.
     text: []const u8,
     failures: []const Failure = &.{},
-    /// With failures, the text with only the hunks that apply.
+    /// With failures, the text with only the hunks that apply, and those that moved: one whose
+    /// lines stand at one place in the file, in the order of the others, is put there.
     applied: []const u8 = "",
 };
 
@@ -160,17 +164,48 @@ const Index = struct {
     }
 };
 
-/// Every hunk of `hunks` held to `text` on its own, when one of them is known not to apply.
+/// Where the hunks applied so far leave a text.
+const Edge = struct {
+    /// The line after the last one they read.
+    next: u64 = 1,
+    /// Whether what they write before it ends inside a line.
+    open: bool = false,
+
+    /// Whether what is written before the line `first` ends inside a line.
+    fn openAt(edge: Edge, index: Index, first: u64) bool {
+        return if (first == edge.next) edge.open else isOpen(index.text[0..index.at(first)]);
+    }
+
+    /// The edge once `hunk` is over the lines from `first` on.
+    fn after(edge: Edge, index: Index, hunk: Hunk, first: u64) Edge {
+        var open = edge.openAt(index, first);
+        for (hunk.lines) |line| {
+            if (line.kind != .removed) open = isOpen(line.text);
+        }
+        return .{ .next = first + hunk.old_len, .open = open };
+    }
+};
+
+/// What becomes of one hunk in a file where some do not apply.
+const Verdict = struct {
+    /// Why it does not apply where it says, or null when it does.
+    why: ?[]const u8,
+    found: Found = .{},
+    /// The first line of the next hunk that applies where it says, or past any line.
+    before: u64 = std.math.maxInt(u64),
+};
+
+/// Every hunk of `hunks` held to `text` on its own, when they are known not to apply together.
 fn report(arena: Allocator, text: []const u8, hunks: []const Hunk) Allocator.Error!Result {
     const index: Index = try .init(arena, text);
-    var failures: std.ArrayList(Failure) = .empty;
+    const verdicts = try arena.alloc(Verdict, hunks.len);
     var budget = search_lines;
-    // The text the patch once made, and the text with the hunks that apply.
+    // The text the patch once made.
     var assumed: Writing = .{ .index = index };
-    var applied: Writing = .{ .index = index };
-    // The line after the last one the hunks before read.
+    // The line after the last one the hunks before read, and what those that apply leave.
     var end: u64 = 1;
-    for (hunks, 1..) |hunk, number| {
+    var edge: Edge = .{};
+    for (hunks, verdicts) |hunk, *verdict| {
         const first = firstLine(hunk);
         const why: ?[]const u8 = if (first == 0)
             "a file's lines count from 1"
@@ -180,26 +215,52 @@ fn report(arena: Allocator, text: []const u8, hunks: []const Hunk) Allocator.Err
             try arena.print("the file ends after line {d}", .{index.count()})
         else why: {
             var base = index.from(first);
-            break :why try mismatch(arena, &base, hunk, hunks.len == 1, isOpen(text[0..index.at(first)]));
+            break :why try mismatch(arena, &base, hunk, hunks.len == 1, edge.openAt(index, first));
         };
         end = @max(end, first + hunk.old_len);
-        const reason = why orelse {
-            try assumed.put(arena, hunk, first);
-            try applied.put(arena, hunk, first);
+        verdict.* = .{ .why = why };
+        if (why == null) edge = edge.after(index, hunk, first) else verdict.found = search(index, hunk, first, &budget);
+        try assumed.put(arena, hunk, if (verdict.found.places == 1) verdict.found.nearest else first);
+    }
+    var before: u64 = std.math.maxInt(u64);
+    var left = hunks.len;
+    while (left != 0) {
+        left -= 1;
+        verdicts[left].before = before;
+        if (verdicts[left].why == null) before = firstLine(hunks[left]);
+    }
+
+    var failures: std.ArrayList(Failure) = .empty;
+    var applied: Writing = .{ .index = index };
+    for (hunks, verdicts, 1..) |hunk, verdict, number| {
+        const why = verdict.why orelse {
+            try applied.put(arena, hunk, firstLine(hunk));
             continue;
         };
-        const found = search(index, hunk, first, &budget);
-        try failures.append(arena, .{ .number = number, .hunk = hunk, .why = try found.after(arena, reason) });
-        try assumed.put(arena, hunk, if (found.places == 1) found.nearest else first);
+        const moved = try mayMove(arena, applied, hunk, hunks.len == 1, verdict);
+        if (moved) try applied.put(arena, hunk, verdict.found.nearest);
+        try failures.append(arena, .{ .number = number, .hunk = hunk, .why = try verdict.found.after(arena, why), .moved = moved });
     }
-    // Two hunks that each apply where they say apply together, unless one writes a line with no
-    // newline and the next one more after it.
-    if (failures.items.len == 0) try failures.append(arena, .{ .number = hunks.len, .hunk = hunks[hunks.len - 1], .why = "it writes a line after one with no newline at its end" });
     return .{ .text = try assumed.finish(arena), .applied = try applied.finish(arena), .failures = failures.items };
+}
+
+/// Whether `hunk`, which does not apply where it says, applies by every other rule at the one
+/// place its lines stand: after the hunks `written` has, and before the next that applies where
+/// it says.
+fn mayMove(arena: Allocator, written: Writing, hunk: Hunk, only: bool, verdict: Verdict) Allocator.Error!bool {
+    const place = verdict.found.nearest;
+    if (verdict.found.there or verdict.found.places != 1 or place < written.edge.next) return false;
+    var base = written.index.from(place);
+    if (try mismatch(arena, &base, hunk, only, written.edge.openAt(written.index, place)) != null) return false;
+    const after = written.edge.after(written.index, hunk, place);
+    return after.next < verdict.before or (after.next == verdict.before and !after.open);
 }
 
 /// Where the lines a hunk expects stand in the text.
 const Found = struct {
+    /// Whether they stand where the hunk says, though it does not apply there.
+    there: bool = false,
+    /// How many other places they stand at, and the nearest of those.
     places: u64 = 0,
     nearest: u64 = 0,
 
@@ -213,15 +274,14 @@ const Found = struct {
     }
 };
 
-/// Looks for the lines `hunk` expects anywhere in the text but at `first`: nothing is applied
-/// there, it is said. Nothing is found once `budget` lines are compared.
+/// Looks for the lines `hunk` expects, which says they are at `first`, anywhere in the text.
+/// Nothing is found once `budget` lines are compared.
 fn search(index: Index, hunk: Hunk, first: u64, budget: *u64) Found {
     var found: Found = .{};
     if (hunk.old_len == 0 or hunk.old_len > index.count()) return found;
     const last = index.count() - hunk.old_len + 1;
     var place: u64 = 1;
     while (place <= last) : (place += 1) {
-        if (place == first) continue;
         var base = index.from(place);
         const stands = for (hunk.lines) |line| {
             if (line.kind == .added) continue;
@@ -233,6 +293,10 @@ fn search(index: Index, hunk: Hunk, first: u64, budget: *u64) Found {
             base.number += 1;
         } else true;
         if (!stands) continue;
+        if (place == first) {
+            found.there = true;
+            continue;
+        }
         found.places += 1;
         if (found.nearest == 0 or distance(place, first) < distance(found.nearest, first)) found.nearest = place;
     }
@@ -247,20 +311,20 @@ fn distance(a: u64, b: u64) u64 {
 const Writing = struct {
     index: Index,
     out: std.ArrayList(u8) = .empty,
-    /// The next line of the text to write.
-    next: u64 = 1,
+    /// The next line of the text to write, and what is written before it.
+    edge: Edge = .{},
 
     /// Puts `hunk` over the lines from `first` on. One that would go over a hunk before it is
     /// left out.
     fn put(w: *Writing, arena: Allocator, hunk: Hunk, first: u64) Allocator.Error!void {
-        if (first < w.next) return;
-        try w.out.appendSlice(arena, w.index.text[w.index.at(w.next)..w.index.at(first)]);
+        if (first < w.edge.next) return;
+        try w.out.appendSlice(arena, w.index.text[w.index.at(w.edge.next)..w.index.at(first)]);
         try writeNew(arena, &w.out, hunk);
-        w.next = first + hunk.old_len;
+        w.edge = w.edge.after(w.index, hunk, first);
     }
 
     fn finish(w: *Writing, arena: Allocator) Allocator.Error![]const u8 {
-        try w.out.appendSlice(arena, w.index.text[w.index.at(w.next)..]);
+        try w.out.appendSlice(arena, w.index.text[w.index.at(w.edge.next)..]);
         return w.out.items;
     }
 };
