@@ -12,19 +12,22 @@ const usage = "usage: zig build <edit step> [-- <patch>], then zig build <renew 
 
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
-    const gpa = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(gpa);
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
     const verb = verbOf(args) orelse {
         try Io.File.stderr().writeStreamingAll(io, usage);
         return 2;
     };
     var diagnostic: tree.Diagnostic = .{};
-    var says: Io.Writer.Allocating = .init(gpa);
-    run(io, gpa, verb, args[2..], &says.writer, &diagnostic) catch |err| {
-        try Io.File.stderr().writeStreamingAll(io, try tree.failure(gpa, diagnostic, @errorName(err)));
+    defer init.gpa.free(diagnostic.message);
+    var says: Io.Writer.Allocating = .init(arena);
+    const done = run(io, init.gpa, arena, verb, args[2..], &says.writer, &diagnostic);
+    // Said whether or not the rest was done: it is.
+    try Io.File.stdout().writeStreamingAll(io, try tree.printable(arena, says.written()));
+    done catch |err| {
+        try Io.File.stderr().writeStreamingAll(io, try tree.failure(arena, diagnostic, @errorName(err)));
         return 1;
     };
-    try Io.File.stdout().writeStreamingAll(io, says.written());
     return 0;
 }
 
@@ -39,7 +42,7 @@ fn verbOf(args: []const [:0]const u8) ?Verb {
     return if (args.len <= most) verb else null;
 }
 
-fn run(io: Io, gpa: std.mem.Allocator, verb: Verb, args: []const [:0]const u8, says: *Io.Writer, diagnostic: *tree.Diagnostic) session.Error!void {
+fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, verb: Verb, args: []const [:0]const u8, says: *Io.Writer, diagnostic: *tree.Diagnostic) session.Error!void {
     const cwd = Io.Dir.cwd();
     var dirs: [3]Io.Dir = undefined;
     var opened: usize = 0;
@@ -52,7 +55,7 @@ fn run(io: Io, gpa: std.mem.Allocator, verb: Verb, args: []const [:0]const u8, s
     const work: session.Session = .{
         .io = io,
         .gpa = gpa,
-        .arena = gpa,
+        .arena = arena,
         .diagnostic = diagnostic,
         .upstream = .of(dirs[0]),
         .patches = .of(dirs[1]),

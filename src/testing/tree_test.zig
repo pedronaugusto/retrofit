@@ -579,6 +579,12 @@ test "a hunk whose lines stand at several places names the nearest, and one afte
     try f.refused(&.{"0001.patch"}, error.HunkFailed, "0001.patch: n.txt: hunk 1 `@@ -1,2 +1,1 @@` does not apply at line 1: line 2 is `y`, the patch expects `z`; the lines it expects stand at 2 places, line 3 the nearest");
 }
 
+test "what a program prints of a patch holds no control character" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("error: retrofit: one\\x1b[2J\nerror: retrofit: \ttwo\\x7f\\x0d\n", try tree.failure(arena.allocator(), .{ .message = "one\x1b[2J\n\ttwo\x7f\r" }, "HunkFailed"));
+}
+
 test "two files of the upstream whose names are one to the output's file system are refused" {
     var f: Fixture = try .init();
     defer f.deinit();

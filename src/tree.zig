@@ -65,10 +65,21 @@ pub fn explain(gpa: Allocator, diagnostic: *Diagnostic, comptime format: []const
 /// What a program that failed with the error `name` prints: a line for each of its failures.
 pub fn failure(arena: Allocator, diagnostic: Diagnostic, name: []const u8) Allocator.Error![]const u8 {
     if (diagnostic.message.len == 0) return arena.print("error: retrofit: {s}\n", .{name});
-    if (std.mem.findScalar(u8, diagnostic.message, '\n') == null) return arena.print("error: retrofit: {s} ({s})\n", .{ diagnostic.message, name });
+    const message = try printable(arena, diagnostic.message);
+    if (std.mem.findScalar(u8, message, '\n') == null) return arena.print("error: retrofit: {s} ({s})\n", .{ message, name });
     var out: std.ArrayList(u8) = .empty;
-    var lines = std.mem.splitScalar(u8, diagnostic.message, '\n');
+    var lines = std.mem.splitScalar(u8, message, '\n');
     while (lines.next()) |line| try out.print(arena, "error: retrofit: {s}\n", .{line});
+    return out.items;
+}
+
+/// `text` as a program prints it: a message quotes what a patch holds, and a control character
+/// of that, which a terminal obeys, is written as its escape. A line ends and a tab stays.
+pub fn printable(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (text) |c| {
+        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) try out.print(arena, "\\x{x:0>2}", .{c}) else try out.append(arena, c);
+    }
     return out.items;
 }
 
