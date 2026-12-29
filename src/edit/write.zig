@@ -56,7 +56,12 @@ pub fn isSame(old: *const Tree, one: Entry, new: *const Tree, other: Entry) tree
         if (a.content == .folder and b.content == .folder and std.mem.eql(u8, a.content.folder, b.content.folder) and std.meta.eql(a.executable, b.executable)) return true;
     }
     if (try old.modeOf(one) != try new.modeOf(other)) return false;
-    return std.mem.eql(u8, try old.bytesOf(one), try new.bytesOf(other));
+    // Released at once: a tree may hold more than memory does.
+    var scratch: std.heap.ArenaAllocator = .init(old.gpa);
+    defer scratch.deinit();
+    var sides = [_]Tree{ old.*, new.* };
+    for (&sides) |*side| side.arena = scratch.allocator();
+    return std.mem.eql(u8, try sides[0].bytesOf(one), try sides[1].bytesOf(other));
 }
 
 fn differences(arena: Allocator, old: *const Tree, new: *const Tree, known: []const series.Change) Error![]const Difference {
