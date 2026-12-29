@@ -63,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
     try consumer.build(null);
     // A link of the upstream made again with another target. Windows makes a link only for a
     // privileged user.
-    if (builtin.os.tag != .windows) {
+    if (builtin.target.os.tag != .windows) {
         try dir.symLink(io, "lib.c", "upstream/link.c", .{});
         try consumer.build(null);
         try dir.deleteFile(io, "upstream/link.c");
