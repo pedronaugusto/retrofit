@@ -169,18 +169,25 @@ fn decodeLine(arena: Allocator, data: *std.ArrayList(u8), line: []const u8) Allo
 pub const Outcome = union(enum) { made: []const u8, refused: []const u8 };
 
 /// Applies `change` to `base`, which is empty for a file that is made. The ids hold both the
-/// bytes read and those made; the result is `arena`'s.
-pub fn apply(arena: Allocator, change: Change, base: []const u8) Allocator.Error!Outcome {
+/// bytes read and those made. The result is `arena`'s, and all else is in memory of `gpa`'s that
+/// is given back. `room` is how much may be made, and is less by what is.
+pub fn apply(gpa: Allocator, arena: Allocator, change: Change, base: []const u8, room: *aegis.units.Bytes(u64)) Allocator.Error!Outcome {
     if (!holds(change.old, base)) return .{ .refused = "it is not the file the patch was made from" };
-    const made = switch (try resultOf(arena, change.forward, base)) {
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const made = switch (try resultOf(scratch.allocator(), arena, change.forward, base, room.*)) {
         .made => |bytes| bytes,
         .refused => |why| return .{ .refused = why },
     };
+    room.* = room.sub(.fromRaw(made.len)) catch aegis.assert.never("no more is made than there is room for");
     if (!holds(change.new, made)) return .{ .refused = "the patch does not make the file its `index` line names" };
-    if (change.back) |back| switch (try resultOf(arena, back, made)) {
-        .made => |bytes| if (!std.mem.eql(u8, bytes, base)) return .{ .refused = "the patch's hunk back does not make the file it was made from" },
-        .refused => |why| return .{ .refused = why },
-    };
+    if (change.back) |back| {
+        const again = switch (try resultOf(scratch.allocator(), scratch.allocator(), back, made, .fromRaw(base.len))) {
+            .made => |bytes| std.mem.eql(u8, bytes, base),
+            .refused => false,
+        };
+        if (!again) return .{ .refused = "the patch's hunk back does not make the file it was made from" };
+    }
     return .{ .made = made };
 }
 
@@ -191,18 +198,31 @@ fn holds(id: []const u8, bytes: []const u8) bool {
     return std.mem.eql(u8, id, idOf(bytes, id.len == 64, &buffer));
 }
 
-fn resultOf(arena: Allocator, hunk: Hunk, base: []const u8) Allocator.Error!Outcome {
-    const data = try inflate(arena, hunk.data, hunk.size) orelse return .{ .refused = "the patch's binary data does not inflate to its size" };
-    return switch (hunk.method) {
-        .literal => .{ .made = data },
-        .delta => if (try applyDelta(arena, base, data)) |made| .{ .made = made } else .{ .refused = "the patch's binary delta is not one over the file" },
-    };
+/// What `hunk` makes of `base`, at most `most` bytes, in `arena`'s memory.
+fn resultOf(scratch: Allocator, arena: Allocator, hunk: Hunk, base: []const u8, most: aegis.units.Bytes(u64)) Allocator.Error!Outcome {
+    const too_much = "the patch's binary changes make more than a patch may";
+    switch (hunk.method) {
+        .literal => {
+            if (aegis.units.Bytes(u64).fromRaw(hunk.size).compare(most) == .gt) return .{ .refused = too_much };
+            return if (try inflate(scratch, arena, hunk.data, hunk.size)) |made| .{ .made = made } else .{ .refused = not_inflated };
+        },
+        .delta => {
+            const data = try inflate(scratch, scratch, hunk.data, hunk.size) orelse return .{ .refused = not_inflated };
+            const delta = Delta.of(data) orelse return .{ .refused = no_delta };
+            if (aegis.units.Bytes(u64).fromRaw(delta.to).compare(most) == .gt) return .{ .refused = too_much };
+            return if (try delta.apply(arena, base)) |made| .{ .made = made } else .{ .refused = no_delta };
+        },
+    }
 }
 
-/// The `size` bytes that `data` is deflated from, as zlib wraps them, or null when it is not.
-fn inflate(arena: Allocator, data: []const u8, size: usize) Allocator.Error!?[]const u8 {
+const not_inflated = "the patch's binary data does not inflate to its size";
+const no_delta = "the patch's binary delta is not one over the file";
+
+/// The `size` bytes that `data` is deflated from, as zlib wraps them, or null when it is not:
+/// `arena`'s, and the window they are read through `scratch`'s.
+fn inflate(scratch: Allocator, arena: Allocator, data: []const u8, size: usize) Allocator.Error!?[]const u8 {
     var in: Io.Reader = .fixed(data);
-    var stream: flate.Decompress = .init(&in, .zlib, try arena.alloc(u8, flate.max_window_len));
+    var stream: flate.Decompress = .init(&in, .zlib, try scratch.alloc(u8, flate.max_window_len));
     const out = try arena.alloc(u8, size);
     const read = stream.reader.readSliceShort(out) catch |err| switch (err) {
         error.ReadFailed => return null,
@@ -232,44 +252,58 @@ fn deflate(arena: Allocator, bytes: []const u8) Allocator.Error![]const u8 {
     return out.written();
 }
 
-/// The most a delta makes, before anything is allocated for it: as many bytes as a file may be.
-const delta_bytes: usize = 1 << 30;
+/// A delta as gitformat-pack's "Deltified representation" writes one: the sizes of the bytes it
+/// is over and of those it makes, then commands. One whose first bit is set copies from the
+/// base, and any other but 0 is followed by that many bytes.
+pub const Delta = struct {
+    from: u64,
+    to: u64,
+    commands: []const u8,
 
-/// The bytes `delta` makes of `base`, as gitformat-pack's "Deltified representation" writes
-/// one, or null when it is none over it. A delta is the two sizes, then commands: one whose
-/// first bit is set copies from the base, and any other but 0 is followed by that many bytes.
-pub fn applyDelta(arena: Allocator, base: []const u8, delta: []const u8) Allocator.Error!?[]const u8 {
-    var at: usize = 0;
-    const from = sizeAt(delta, &at) orelse return null;
-    const size = sizeAt(delta, &at) orelse return null;
-    if (from != base.len or size > delta_bytes) return null;
-    var out: std.ArrayList(u8) = .empty;
-    while (at < delta.len) {
-        const command = delta[at];
-        at += 1;
-        const taken = if (command & 0x80 != 0) copied: {
-            var numbers: [7]u8 = @splat(0);
-            for (&numbers, 0..) |*number, bit| {
-                if ((command >> @intCast(bit)) & 1 == 0) continue; // safe: below 7
-                if (at == delta.len) return null;
-                number.* = delta[at];
-                at += 1;
-            }
-            const offset = std.mem.readInt(u32, numbers[0..4], .little);
-            const short = std.mem.readInt(u24, numbers[4..7], .little);
-            const count: usize = if (short == 0) 0x10000 else short;
-            if (offset > base.len or count > base.len - offset) return null;
-            break :copied base[offset..][0..count];
-        } else added: {
-            if (command == 0 or command > delta.len - at) return null;
-            defer at += command;
-            break :added delta[at..][0..command];
-        };
-        if (taken.len > size - out.items.len) return null;
-        try out.appendSlice(arena, taken);
+    /// `data` as a delta, or null when it does not begin with two sizes.
+    pub fn of(data: []const u8) ?Delta {
+        var at: usize = 0;
+        const from = sizeAt(data, &at) orelse return null;
+        const to = sizeAt(data, &at) orelse return null;
+        return .{ .from = from, .to = to, .commands = data[at..] };
     }
-    return if (out.items.len == size) out.items else null;
-}
+
+    /// The bytes it makes of `base`, or null when it is none over it. Room for `to` bytes is
+    /// taken at once: whoever calls has held that to a limit.
+    pub fn apply(delta: Delta, arena: Allocator, base: []const u8) Allocator.Error!?[]const u8 {
+        if (delta.from != base.len) return null;
+        const size = std.math.cast(usize, delta.to) orelse return null;
+        const out = try arena.alloc(u8, size);
+        var len: usize = 0;
+        var at: usize = 0;
+        while (at < delta.commands.len) {
+            const command = delta.commands[at];
+            at += 1;
+            const taken = if (command & 0x80 != 0) copied: {
+                var numbers: [7]u8 = @splat(0);
+                for (&numbers, 0..) |*number, bit| {
+                    if ((command >> @intCast(bit)) & 1 == 0) continue; // safe: below 7
+                    if (at == delta.commands.len) return null;
+                    number.* = delta.commands[at];
+                    at += 1;
+                }
+                const offset = std.mem.readInt(u32, numbers[0..4], .little);
+                const short = std.mem.readInt(u24, numbers[4..7], .little);
+                const count: usize = if (short == 0) 0x10000 else short;
+                if (offset > base.len or count > base.len - offset) return null;
+                break :copied base[offset..][0..count];
+            } else added: {
+                if (command == 0 or command > delta.commands.len - at) return null;
+                defer at += command;
+                break :added delta.commands[at..][0..command];
+            };
+            if (taken.len > size - len) return null;
+            @memcpy(out[len..][0..taken.len], taken);
+            len += taken.len;
+        }
+        return if (len == size) out else null;
+    }
+};
 
 /// The size at `at` in a delta, seven bits a byte, the lowest first.
 fn sizeAt(delta: []const u8, at: *usize) ?u64 {

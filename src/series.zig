@@ -18,7 +18,7 @@ pub const limits = struct {
     pub const patch_bytes: aegis.units.Bytes(u64) = .fromRaw(64 << 20);
     /// The most files one patch changes.
     pub const files: usize = 1 << 16;
-    /// The largest file a patch reads or makes.
+    /// The largest file a patch reads or makes, and the most its binary changes make together.
     pub const file_bytes: aegis.units.Bytes(u64) = .fromRaw(1 << 30);
 };
 

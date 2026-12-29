@@ -285,7 +285,9 @@ pub const Tree = struct {
     /// that leaves empty, and each result is put in its place.
     pub fn apply(t: *Tree, name: []const u8, changes: []const series.Change, failed: Failed, findings: *Findings) Error!void {
         const results = try t.arena.alloc(Made, changes.len);
-        for (changes, results) |change, *made| made.* = try t.resultOf(name, change, failed, findings);
+        // A few bytes of a delta may make any number: all a patch's are held to one file's.
+        var room = series.limits.file_bytes;
+        for (changes, results) |change, *made| made.* = try t.resultOf(name, change, &room, failed, findings);
         try t.settle(name, changes, results, failed, findings);
     }
 
@@ -318,9 +320,10 @@ pub const Tree = struct {
         }
     }
 
-    /// What `change` makes of the tree, which it leaves as it is.
-    fn resultOf(t: *Tree, name: []const u8, change: series.Change, failed: Failed, findings: *Findings) Error!Made {
-        const from = (change.from orelse return t.changed(name, change, "", change.new_mode orelse .file, failed, findings)).bytes;
+    /// What `change` makes of the tree, which it leaves as it is. `room` is what the patch's
+    /// binary changes may still make.
+    fn resultOf(t: *Tree, name: []const u8, change: series.Change, room: *aegis.units.Bytes(u64), failed: Failed, findings: *Findings) Error!Made {
+        const from = (change.from orelse return t.changed(name, change, "", change.new_mode orelse .file, room, failed, findings)).bytes;
         errdefer explain(t.gpa, t.diagnostic, "{s}: {f} cannot be read in the tree", .{ name, naming.shown(from) });
         if (t.unknown.get(from)) |by| {
             try findings.add(error.MissingFile, "{s}: {f} is not tried: {s} has to apply to it first", .{ name, naming.shown(from), by });
@@ -345,14 +348,14 @@ pub const Tree = struct {
             .file => |file| return .{ .entry = .{ .file = .{ .content = file.content, .executable = mode == .executable } } },
             .link => {},
         };
-        return t.changed(name, change, try t.bytesOf(entry), mode, failed, findings);
+        return t.changed(name, change, try t.bytesOf(entry), mode, room, failed, findings);
     }
 
     /// What `change` makes of the text `base`, as what `mode` says.
-    fn changed(t: *Tree, name: []const u8, change: series.Change, base: []const u8, mode: series.Mode, failed: Failed, findings: *Findings) Error!Made {
+    fn changed(t: *Tree, name: []const u8, change: series.Change, base: []const u8, mode: series.Mode, room: *aegis.units.Bytes(u64), failed: Failed, findings: *Findings) Error!Made {
         var text = base;
         var whole = true;
-        if (change.binary) |patch| switch (try binary.apply(t.arena, patch, base)) {
+        if (change.binary) |patch| switch (try binary.apply(t.gpa, t.arena, patch, base, room)) {
             .made => |made| text = made,
             .refused => |why| {
                 try findings.add(error.BinaryMismatch, "{s}: {f}: {s}", .{ name, naming.shown(change.path()), why });
