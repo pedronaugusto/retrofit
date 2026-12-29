@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const aegis = @import("aegis");
+const binary = @import("binary.zig");
 const hunks = @import("hunks.zig");
 const input = @import("input.zig");
 const naming = @import("name.zig");
@@ -25,6 +26,8 @@ pub const Error = series.Error || error{
     FileExists,
     /// A hunk does not apply exactly where it says.
     HunkFailed,
+    /// A binary change is not one of the tree's file, or does not make the file it names.
+    BinaryMismatch,
     /// A deletion leaves lines of the file.
     DeletionLeavesContent,
 } || Io.Dir.OpenError || Io.Dir.CreateDirPathError || Io.Dir.CopyFileError || Io.Dir.ReadLinkError || Io.Dir.SymLinkError || Io.Dir.StatFileError || Io.Dir.DeleteFileError || Io.Dir.DeleteDirError || Io.Dir.DeleteTreeError || Io.Dir.WriteFileError || Io.Dir.SetFilePermissionsError || aegis.own.ReadFileError || input.HeadError;
@@ -331,7 +334,7 @@ pub const Tree = struct {
             return .unknown;
         };
         const mode = change.new_mode orelse try t.modeOf(entry);
-        if (change.kind != .delete and change.file.hunks.len == 0) switch (entry) {
+        if (change.kind != .delete and change.binary == null and change.file.hunks.len == 0) switch (entry) {
             // Moved, copied or given another mode, unread.
             .file => |file| return .{ .entry = .{ .file = .{ .content = file.content, .executable = mode == .executable } } },
             .link => {},
@@ -341,13 +344,23 @@ pub const Tree = struct {
 
     /// What `change` makes of the text `base`, as what `mode` says.
     fn changed(t: *Tree, name: []const u8, change: series.Change, base: []const u8, mode: series.Mode, failed: Failed, findings: *Findings) Error!Made {
-        const result = try hunks.apply(t.arena, base, change.file.hunks);
-        for (result.failures) |miss| {
-            const hunk = miss.hunk;
-            try findings.add(error.HunkFailed, "{s}: {f}: hunk {d} `@@ -{d},{d} +{d},{d} @@` does not apply at line {d}: {s}", .{ name, naming.shown(change.path()), miss.number, hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, hunk.old_start, miss.why });
+        var text = base;
+        var whole = true;
+        if (change.binary) |patch| switch (try binary.apply(t.arena, patch, base)) {
+            .made => |made| text = made,
+            .refused => |why| {
+                try findings.add(error.BinaryMismatch, "{s}: {f}: {s}", .{ name, naming.shown(change.path()), why });
+                return .unknown;
+            },
+        } else {
+            const result = try hunks.apply(t.arena, base, change.file.hunks);
+            for (result.failures) |miss| {
+                const hunk = miss.hunk;
+                try findings.add(error.HunkFailed, "{s}: {f}: hunk {d} `@@ -{d},{d} +{d},{d} @@` does not apply at line {d}: {s}", .{ name, naming.shown(change.path()), miss.number, hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, hunk.old_start, miss.why });
+            }
+            whole = result.failures.len == 0;
+            text = if (whole or failed == .assumed) result.text else result.applied;
         }
-        const whole = result.failures.len == 0;
-        const text = if (whole or failed == .assumed) result.text else result.applied;
         const to = (change.to orelse {
             if (!whole) return .unknown;
             if (text.len == 0) return .gone;

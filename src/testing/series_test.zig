@@ -162,9 +162,10 @@ test "a hunk line keeps its carriage return: line endings are bytes" {
     try testing.expectEqualStrings("two\r\n", lines[1].text);
 }
 
-test "a binary change, a mode of neither, paths out of the tree and mismatched names are refused by name" {
-    try refused("diff --git a/x.png b/x.png\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 5\nMcmZQzWMXCj0002G0RR91\n\n", error.BinaryChange, "a binary change");
-    try refused("diff --git a/x.png b/x.png\nindex 1111111..2222222 100644\nBinary files a/x.png and b/x.png differ\n", error.BinaryChange, "a binary change");
+test "a binary change with no data, a mode of neither, paths out of the tree and mismatched names are refused by name" {
+    try refused("diff --git a/x.png b/x.png\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 5\nMcmZQzWMXCj0002G0RR91\n\n", error.BinaryChange, "the full object ids of its `index` line, and `1111111..2222222` are none");
+    try refused("diff --git a/x.png b/x.png\nGIT binary patch\nliteral 5\nMcmZQzWMXCj0002G0RR91\n\n", error.BinaryChange, "a binary change with no `index` line");
+    try refused("diff --git a/x.png b/x.png\nindex 1111111..2222222 100644\nBinary files a/x.png and b/x.png differ\n", error.BinaryChange, "a binary change without its data");
     try refused("diff --git a/sub b/sub\nnew file mode 160000\nindex 0000000..1111111\n--- /dev/null\n+++ b/sub\n@@ -0,0 +1 @@\n+Subproject commit 1\n", error.ModeChange, "mode 160000 is no file's or link's");
     try refused("diff --git a/x b/x\nold mode 100644\nnew mode 120000\n", error.ModeChange, "a file that becomes a link, or a link a file, is a deletion and a creation");
     try refused("diff --git a/x b/x\nold mode 100644\n", error.InconsistentNames, "a header that changes nothing");

@@ -2,12 +2,13 @@
 //! mail as `git format-patch` writes one (its message, then the diff), or a bare
 //! `git diff`. A mail's message is prose, whatever it quotes. parallax reads the
 //! unified diff and keeps each file's git header lines verbatim; this reads those
-//! headers: a created, deleted, renamed or copied file, its mode and its quoted name.
-//! A binary change is refused by name, as is a path that leaves the tree.
+//! headers: a created, deleted, renamed or copied file, its mode, its quoted name,
+//! and a binary change's hunks. A path that leaves the tree is refused by name.
 
 const std = @import("std");
 const aegis = @import("aegis");
 const parallax = @import("parallax");
+const binary = @import("binary.zig");
 const naming = @import("name.zig");
 const Allocator = std.mem.Allocator;
 
@@ -28,10 +29,12 @@ pub const Error = error{
     /// No file is changed: the text holds no diff.
     NoChange,
     /// A hunk's lines do not add up to its `@@` counts, a line in it is no hunk line, it
-    /// changes nothing, `---` and `+++` name a file and no hunk follows them, or the patch ends inside a line of a hunk or of a file's
+    /// changes nothing, `---` and `+++` name a file and no hunk follows them, a binary hunk's
+    /// lines are not git's base 85, or the patch ends inside a line of a hunk or of a file's
     /// header.
     MalformedHunk,
-    /// A `GIT binary patch` or `Binary files … differ`: only text hunks are applied.
+    /// A binary change without its data (`Binary files … differ`), or without the full object
+    /// ids that hold it.
     BinaryChange,
     /// A mode that is no file's or link's, or a file that becomes a link in one change.
     ModeChange,
@@ -86,8 +89,10 @@ pub const Change = struct {
     /// What stands at `to` after it: what stood at `from` when the patch does not say.
     new_mode: ?Mode = null,
     /// The hunks, as parallax read them; none for a rename or copy with no change of text, a
-    /// change of mode, or an empty created file.
+    /// change of mode, a binary change, or an empty created file.
     file: parallax.patch.File,
+    /// A binary change's hunks. Such a change has none of text.
+    binary: ?binary.Change = null,
 
     pub const Kind = enum { modify, create, delete, rename, copy };
 
@@ -270,10 +275,13 @@ const Header = struct {
     new_mode: ?Mode = null,
     renamed: [2]?Path = .{ null, null },
     copied: [2]?Path = .{ null, null },
+    /// The object ids of an `index` line.
+    ids: ?[2][]const u8 = null,
+    binary: ?binary.Change = null,
 
     fn read(r: Reading, arena: Allocator, lines: []const []const u8) Error!Header {
         var h: Header = .{};
-        for (lines) |line| {
+        for (lines, 1..) |line, after| {
             if (startsWith(line, "diff --git ")) {
                 h.git = line;
                 continue;
@@ -281,8 +289,13 @@ const Header = struct {
             // Before a `diff --git`, a mail's diffstat or a message with no mail's first line:
             // binary or mode words there are prose.
             const git = h.git orelse continue;
-            if (startsWith(line, "GIT binary patch") or (startsWith(line, "Binary files ") and std.mem.endsWith(u8, line, " differ")))
-                return refuse(r, error.BinaryChange, "{s}: a binary change; only text hunks are applied", .{line});
+            if (startsWith(line, "GIT binary patch")) {
+                h.binary = try binaryOf(r, arena, h, lines[after..]);
+                // What follows its hunks is text before the next file.
+                break;
+            }
+            if ((startsWith(line, "Binary files ") or startsWith(line, "Files ")) and std.mem.endsWith(u8, line, " differ"))
+                return refuse(r, error.BinaryChange, "{s}: a binary change without its data: `git format-patch` and `git diff --binary` write it", .{line});
             try h.field(r, arena, git, line);
         }
         return h;
@@ -301,9 +314,11 @@ const Header = struct {
             h.old_mode = try modeOf(r, git, mode);
             h.deleted = true;
         } else if (cut(u8, line, "index ")) |rest| {
-            _, const mode = std.mem.cutScalar(u8, rest, ' ') orelse return;
+            const ids, const mode = std.mem.cutScalar(u8, rest, ' ') orelse .{ rest, "" };
+            const old, const new = std.mem.cut(u8, ids, "..") orelse return;
+            h.ids = .{ old, new };
             // Written when the mode stays, and there alone.
-            h.old_mode = try modeOf(r, git, mode);
+            if (mode.len != 0) h.old_mode = try modeOf(r, git, mode);
         } else if (cut(u8, line, "rename from ")) |name| {
             h.renamed[0] = try bare(r, arena, name);
         } else if (cut(u8, line, "rename to ")) |name| {
@@ -316,6 +331,30 @@ const Header = struct {
     }
 };
 
+/// The binary change whose hunks `lines` begin with.
+fn binaryOf(r: Reading, arena: Allocator, header: Header, lines: []const []const u8) Error!binary.Change {
+    const git = header.git.?; // safe: read past a `diff --git` line alone
+    const ids = header.ids orelse return refuse(r, error.BinaryChange, "{s}: a binary change with no `index` line to hold it", .{git});
+    if (!binary.isFull(ids[0]) or !binary.isFull(ids[1]) or ids[0].len != ids[1].len)
+        return refuse(r, error.BinaryChange, "{s}: a binary change is held by the full object ids of its `index` line, and `{s}..{s}` are none: `git diff --binary` writes them", .{ git, ids[0], ids[1] });
+    var reading: binary.Reading = .{ .arena = arena, .lines = lines, .limit = limits.file_bytes };
+    const forward = try nextHunk(r, git, &reading);
+    const back = try nextHunk(r, git, &reading);
+    return .{
+        .old = ids[0],
+        .new = ids[1],
+        .forward = forward orelse return refuse(r, error.MalformedHunk, "{s}: `GIT binary patch` with no hunk after it", .{git}),
+        .back = back,
+    };
+}
+
+fn nextHunk(r: Reading, git: []const u8, reading: *binary.Reading) Error!?binary.Hunk {
+    return reading.next() catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Malformed => refuse(r, error.MalformedHunk, "{s}: its binary patch: {s}", .{ git, reading.why }),
+    };
+}
+
 /// The change one of parallax's sections makes, or null for text that is no file's change
 /// (a mail's signature after the last hunk).
 fn changeOf(r: Reading, arena: Allocator, file: parallax.patch.File) Error!?Change {
@@ -323,6 +362,7 @@ fn changeOf(r: Reading, arena: Allocator, file: parallax.patch.File) Error!?Chan
     // git writes a file's names and its hunks together, or neither.
     if (file.old_name) |name| {
         if (file.hunks.len == 0) return refuse(r, error.MalformedHunk, "`--- {s}` with no hunk after its names", .{name});
+        if (header.binary != null) return refuse(r, error.InconsistentNames, "{s}: a binary change and hunks of text", .{header.git.?}); // safe: a binary change is read after it
     } else if (file.hunks.len != 0) {
         const hunk = file.hunks[0];
         return refuse(r, error.InconsistentNames, "hunk `@@ -{d},{d} +{d},{d} @@` with no `---` and `+++` before it: it names no file", .{ hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len });
@@ -333,6 +373,7 @@ fn changeOf(r: Reading, arena: Allocator, file: parallax.patch.File) Error!?Chan
     var change = (try kindOf(r, arena, file, header)) orelse return null;
     change.old_mode = header.old_mode;
     change.new_mode = header.new_mode;
+    change.binary = header.binary;
     return change;
 }
 
@@ -351,13 +392,13 @@ fn kindOf(r: Reading, arena: Allocator, file: parallax.patch.File, header: Heade
         return .{ .kind = if (rename) .rename else .copy, .from = from, .to = to, .file = file };
     }
     if (file.old_name == null and file.new_name == null) {
-        // No `---`: a git header alone (an empty file created or deleted, a mode
+        // No `---`: a git header alone (an empty file created or deleted, a mode or a binary
         // change), or text that is no change.
         const line = header.git orelse return null;
         const name = try gitName(r, arena, line);
         if (header.created and !header.deleted) return .{ .kind = .create, .from = null, .to = name, .file = file };
         if (header.deleted and !header.created) return .{ .kind = .delete, .from = name, .to = null, .file = file };
-        if (header.created or header.new_mode == null) return refuse(r, error.InconsistentNames, "{s}: a header that changes nothing a hunk carries", .{line});
+        if (header.created or (header.binary == null and header.new_mode == null)) return refuse(r, error.InconsistentNames, "{s}: a header that changes nothing a hunk carries", .{line});
         return .{ .kind = .modify, .from = name, .to = name, .file = file };
     }
     if (old == null and new == null) return refuse(r, error.InconsistentNames, "/dev/null becomes /dev/null", .{});

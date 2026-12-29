@@ -85,7 +85,8 @@ A patch holds one commit, and each of its changes reads the tree as it was befor
 patch. It modifies, creates, deletes, renames and copies files and links, and changes a file's
 mode, as git writes each, names in git's quotes included. A directory whose last file a patch
 deletes or moves goes with it, as git has it. A submodule is refused by name, and so is a path or
-a link's target that leads out of the tree.
+a link's target that leads out of the tree. A binary change is read from the data git writes with
+it (`git format-patch`, `git diff --binary`), and held to the file's object ids before and after.
 
 The upstream's files, directories and links are copied with their bytes. A link whose target is
 outside the tree is refused by name, and so is any other entry (a device, a socket).

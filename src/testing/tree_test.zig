@@ -209,7 +209,7 @@ test "files are created, deleted, renamed and copied; a created file the tree ho
     try f.write("patches/missing.patch", "--- a/nowhere.c\n+++ b/nowhere.c\n@@ -1 +1 @@\n-a\n+b\n");
     try f.refused(&.{"missing.patch"}, error.MissingFile, "missing.patch: nowhere.c is not in the tree");
     try f.write("patches/binary.patch", "diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n");
-    try f.refused(&.{"binary.patch"}, error.BinaryChange, "binary.patch: Binary files a/x.png and b/x.png differ: a binary change; only text hunks are applied");
+    try f.refused(&.{"binary.patch"}, error.BinaryChange, "binary.patch: Binary files a/x.png and b/x.png differ: a binary change without its data: `git format-patch` and `git diff --binary` write it");
 }
 
 test "a patch's changes read the tree as it was before the patch, whatever their order" {

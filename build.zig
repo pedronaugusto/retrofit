@@ -148,7 +148,7 @@ fn orDot(path: []const u8) []const u8 {
 }
 
 /// What a build through `patched` compiles of retrofit.
-const package_inputs = [_][]const u8{ "build.zig", "src/hunks.zig", "src/input.zig", "src/main.zig", "src/name.zig", "src/place.zig", "src/series.zig", "src/tree.zig" };
+const package_inputs = [_][]const u8{ "build.zig", "src/binary.zig", "src/hunks.zig", "src/input.zig", "src/main.zig", "src/name.zig", "src/place.zig", "src/series.zig", "src/tree.zig" };
 
 /// retrofit's development: its tests, a consumer's build through `patched`, and the
 /// gate. Run through bay.
