@@ -1,4 +1,5 @@
 {
+  "profile": "strict",
   "paths": ["test/rebuild.zig", "test/twins.zig"],
   "rules": [
     {"id": "A001", "level": "gate"},

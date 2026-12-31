@@ -14,7 +14,13 @@ Requires Zig 0.17.1. Fetch with
 `zig fetch --save "git+https://github.com/pedronaugusto/retrofit#v0.3.0"`. Your `build.zig` imports
 it, as below; nothing of it goes into your program.
 
-## Use
+## Stability
+
+retrofit is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor release
+(0.1 to 0.2), with a CHANGELOG entry saying what changed and what to write instead; a
+patch release never breaks.
+
+## Usage
 
 <!-- BEGIN GENERATED zig build docs -- use -->
 ```zig
@@ -138,18 +144,20 @@ magic number), as when Zig fetches a package.
 Windows lets a user make links in Developer Mode or as an administrator. Without that a copy of
 the file a link leads to stands for the link, and a link to a directory is refused by name.
 
-## Stability
+## Scope
 
-retrofit is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor release
-(0.1 to 0.2), with a CHANGELOG entry saying what changed and what to write instead; a
-patch release never breaks.
+- It fetches nothing and reads no registry: Zig has the upstream by its hash, and `build.zig.zon` says which.
+- It is no git: it reads and writes `git format-patch`'s patches, and no repository, index or history.
+- It applies a patch where it says and nowhere else. Only `edit`, which its maintainer runs, puts a moved hunk back.
+- It compiles nothing of the upstream: the build is given a tree of files, and says what to make of it.
+- A series is for one upstream; a patch over two is two patches.
 
-## Development
+## Testing
 
-retrofit is developed with [bay](https://github.com/pedronaugusto/bay): `bay dev test`
-runs the tests, a consumer's build through `patched` and a fuzz target on the patch
-reader; `bay ci` is the gate.
+Development runs through [bay](https://github.com/pedronaugusto/bay): `bay dev test` runs the suite and a
+consumer's build through `patched`, and `bay test --fuzz` searches the patch reader under Zig's fuzzer. `bay ci`
+is the gate.
 
-## License
+## Licence
 
 MIT
