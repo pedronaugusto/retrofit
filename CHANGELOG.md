@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Developed on preflight 0.28.0.
+
 ## [0.3.0] - 2026-12-29
 
 ### Breaking
