@@ -21,12 +21,25 @@ const Greet = struct {
         return error.NotAsPromised;
     }
 
+    /// What `zig build` with `args` says of its steps, whether or not it succeeds.
+    fn summary(g: Greet, args: []const []const u8) ![]const u8 {
+        const argv = try std.mem.concat(g.arena, []const u8, &.{ &.{ g.zig, "build", "--cache-dir", "cache", "--prefix", "prefix", "--summary", "all" }, args });
+        return (try std.process.run(g.arena, g.io, .{ .argv = argv, .cwd = .{ .dir = g.dir } })).stderr;
+    }
+
     fn change(g: Greet, path: []const u8, from: []const u8, to: []const u8) !void {
         const text = try g.dir.readFileAlloc(g.io, path, g.arena, .limited(1 << 16));
         if (std.mem.find(u8, text, from) == null) return error.NotLaidOut;
         try g.dir.writeFile(g.io, .{ .sub_path = path, .data = try std.mem.replaceOwned(u8, g.arena, text, from, to) });
     }
 };
+
+/// Whether the step that makes the patched tree was cached, or null where `summary` has none.
+fn wasCached(summary: []const u8) ?bool {
+    var lines = std.mem.splitScalar(u8, summary, '\n');
+    while (lines.next()) |line| if (std.mem.find(u8, line, "run exe retrofit") != null) return std.mem.find(u8, line, "cached") != null;
+    return null;
+}
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -47,6 +60,14 @@ pub fn main(init: std.process.Init) !void {
     const manifest = try source.readFileAlloc(io, "build.zig.zon", arena, .limited(1 << 16));
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try std.mem.replaceOwned(u8, arena, manifest, "\"../..\"", try arena.print("\"{s}\"", .{here})) });
     const greet: Greet = .{ .io = io, .arena = arena, .zig = args[1], .dir = dir };
+
+    // A build that asks for neither step compiles nothing of theirs, and the tree is made once.
+    const first = try greet.summary(&.{"run"});
+    const second = try greet.summary(&.{"run"});
+    const asked = try greet.summary(&.{"edit"});
+    errdefer std.debug.print("{s}\n{s}\n{s}\n", .{ first, second, asked });
+    if (std.mem.find(u8, first, "retrofit-edit") != null or std.mem.find(u8, asked, "retrofit-edit") == null) return error.CompiledUnasked;
+    if (wasCached(first) orelse true or !(wasCached(second) orelse false)) return error.NotMadeOnce;
 
     try greet.build(&.{"edit"}, false, "every patch applies: name the one to edit");
     try greet.build(&.{ "edit", "--", "0001-spell-world.patch" }, true, "0001-spell-world.patch is laid out in ");

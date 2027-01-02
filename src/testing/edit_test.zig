@@ -349,6 +349,38 @@ test "a new patch takes its name's place, with files made, moved and deleted, an
     try testing.expect(std.mem.find(u8, try f.read("patches/0002-use-files.patch"), "Subject: [PATCH] use files\n\nWhy it is so.\n---\n\ndiff --git a/empty.h") != null);
 }
 
+test "the same trees make the same bytes on every system" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    // Bytes deflate finds little in, then the same with some put in, changed and left out.
+    var before: [90_000]u8 = undefined;
+    var state: u32 = 1;
+    for (&before) |*byte| {
+        state = state *% 1664525 +% 1013904223;
+        byte.* = @truncate(state >> 24);
+    }
+    const arena = f.arena.allocator();
+    const after = try std.mem.concat(arena, u8, &.{ before[0..20_000], "put in\x00", before[20_000..50_001], "\xff", before[50_002..70_000], before[70_100..] });
+    try f.write("upstream/data.bin", &before);
+    try f.write("upstream/gone.bin", before[0..300]);
+    try f.write("upstream/in/moved.c", "moved\n");
+    try f.does(.{ .edit = "0002-use-files.patch" });
+    try f.write("work/tree/data.bin", after);
+    try f.tmp.dir.deleteFile(testing.io, "work/tree/gone.bin");
+    try f.tmp.dir.deleteTree(testing.io, "work/tree/in");
+    try f.write("work/tree/in.c/moved.c", "moved\n");
+    try f.write("work/tree/in-data.bin", before[100..1_000]);
+    try f.write("work/tree/Z.h", "upper case comes first\n");
+    try f.does(.renew);
+    const text = try f.read("patches/0002-use-files.patch");
+    try testing.expect(std.mem.find(u8, text, "\ndelta ") != null and std.mem.find(u8, text, "\nliteral ") != null);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
+    // Every system's run compares with this one. Another Zig's deflate may write other bytes: then
+    // it is taken anew, once.
+    try testing.expectEqualStrings("3b90a584c3dc8107ee1ba785d01f5bec7a3e7540a83b2813d03ed2859e98d167", &std.fmt.bytesToHex(digest, .lower));
+}
+
 test "work in the tree is never written over, nor taken for a patch it is not" {
     var f: Fixture = try .init();
     defer f.deinit();
