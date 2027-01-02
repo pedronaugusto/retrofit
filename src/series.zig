@@ -462,15 +462,12 @@ fn bare(r: Reading, arena: Allocator, name: []const u8) Error!Path {
 fn unquoted(r: Reading, arena: Allocator, name: []const u8) Error![]const u8 {
     if (name.len == 0 or name[0] != '"') return name;
     const read_name = try unquote(r, arena, name);
-    if (read_name.rest.len != 0) return refuse(r, error.QuotedPath, "{s}: a quoted name ends before the line does", .{name});
+    if (read_name.consumed != name.len) return refuse(r, error.QuotedPath, "{s}: a quoted name ends before the line does", .{name});
     return read_name.name;
 }
 
-fn unquote(r: Reading, arena: Allocator, text: []const u8) Error!naming.Unquoted {
-    return naming.unquote(arena, text) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.BadQuote => refuse(r, error.QuotedPath, "{s}: no name as git quotes one", .{text}),
-    };
+fn unquote(r: Reading, arena: Allocator, text: []const u8) Error!parallax.patch.QuotedName {
+    return try parallax.patch.readName(arena, text) orelse refuse(r, error.QuotedPath, "{s}: no name as git quotes one", .{text});
 }
 
 /// The name a `diff --git a/<p> b/<p>` line gives a file whose two names are the same, either
@@ -480,8 +477,9 @@ fn gitName(r: Reading, arena: Allocator, line: []const u8) Error!Path {
     const no_name = "{s}: no one name";
     const names: [2][]const u8 = if (rest.len != 0 and rest[0] == '"') names: {
         const first = try unquote(r, arena, rest);
-        if (!startsWith(first.rest, " ")) return refuse(r, error.InconsistentNames, no_name, .{line});
-        break :names .{ first.name, try unquoted(r, arena, first.rest[1..]) };
+        const after = rest[first.consumed..];
+        if (!startsWith(after, " ")) return refuse(r, error.InconsistentNames, no_name, .{line});
+        break :names .{ first.name, try unquoted(r, arena, after[1..]) };
     } else if (std.mem.cut(u8, rest, " \"")) |halves|
         .{ halves[0], try unquoted(r, arena, rest[halves[0].len + 1 ..]) }
     else names: {

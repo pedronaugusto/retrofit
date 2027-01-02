@@ -4,7 +4,6 @@
 const std = @import("std");
 const parallax = @import("parallax");
 const binary = @import("../binary.zig");
-const naming = @import("../name.zig");
 const series = @import("../series.zig");
 const tree = @import("../tree.zig");
 const Allocator = std.mem.Allocator;
@@ -157,8 +156,8 @@ const Side = struct {
 fn section(arena: Allocator, w: *Io.Writer, old: *const Tree, new: *const Tree, d: Difference) Error!void {
     const was = try Side.of(old, d.from);
     const is = try Side.of(new, d.to);
-    const names: [2]naming.Quoted = .{ .{ .prefix = "a/", .name = d.from orelse d.path() }, .{ .prefix = "b/", .name = d.path() } };
-    try w.print("diff --git {f} {f}\n", .{ names[0], names[1] });
+    const names: [2][]const u8 = .{ try quoted(arena, "a/", d.from orelse d.path()), try quoted(arena, "b/", d.path()) };
+    try w.print("diff --git {s} {s}\n", .{ names[0], names[1] });
     const before = if (was) |side| side.bytes else "";
     const after = if (is) |side| side.bytes else "";
     const binary_change = isBinary(before) or isBinary(after);
@@ -173,7 +172,7 @@ fn section(arena: Allocator, w: *Io.Writer, old: *const Tree, new: *const Tree, 
         .rename, .copy => {
             const verb: []const u8 = if (d.kind == .rename) "rename" else "copy";
             const likeness = if (std.mem.eql(u8, before, after)) 100 else likenessOf(before, after, if (lines) |found| found.diff else null);
-            try w.print("similarity index {d}%\n{s} from {f}\n{s} to {f}\n", .{ likeness, verb, naming.Quoted{ .name = d.from.? }, verb, naming.Quoted{ .name = d.path() } }); // safe: both names are there
+            try w.print("similarity index {d}%\n{s} from {s}\n{s} to {s}\n", .{ likeness, verb, try quoted(arena, "", d.from.?), verb, try quoted(arena, "", d.path()) }); // safe: both names are there
         },
         .modify, .create, .delete => {},
     }
@@ -199,9 +198,15 @@ fn section(arena: Allocator, w: *Io.Writer, old: *const Tree, new: *const Tree, 
     }, .{});
 }
 
+/// `prefix` and `name` as git writes them in a patch.
+fn quoted(arena: Allocator, prefix: []const u8, name: []const u8) Allocator.Error![]const u8 {
+    var text: Io.Writer.Allocating = .init(arena);
+    parallax.patch.writeName(&text.writer, try std.mem.concat(arena, u8, &.{ prefix, name }), .{}) catch return error.OutOfMemory;
+    return text.written();
+}
+
 /// A name after `---` or `+++`: git ends one that holds a space with a tab.
-fn label(arena: Allocator, name: naming.Quoted) Allocator.Error![]const u8 {
-    const text = try arena.print("{f}", .{name});
+fn label(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
     return if (std.mem.findScalar(u8, text, ' ') == null) text else std.mem.concat(arena, u8, &.{ text, "\t" });
 }
 

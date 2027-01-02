@@ -161,8 +161,8 @@ retrofit on bay; `bay outdated` only counts the series it finds in
 
 - `build.zig`: `patched`, which lists the series and wires the Run step, and
   `editing`, which gives the steps that lay out and renew a patch.
-- `src/name.zig`: a path or a link's target inside the tree, and git's quotes both
-  ways. A path has at most 4096 bytes and 256 components of 255 bytes; a target
+- `src/name.zig`: a path or a link's target inside the tree, and how a message shows
+  one; git's quotes are parallax's, both ways. A path has at most 4096 bytes and 256 components of 255 bytes; a target
   4091 bytes, which is what std holds of one on Windows.
 - `src/binary.zig`: git's binary patch both ways: base 85, literals and deltas,
   object ids.
