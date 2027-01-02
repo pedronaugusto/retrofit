@@ -43,6 +43,7 @@ const Fixture = struct {
 
     fn make(f: *Fixture, out: []const u8) !void {
         var diagnostic: tree.Diagnostic = .{};
+        defer testing.allocator.free(diagnostic.message);
         errdefer std.debug.print("{s}\n", .{diagnostic.message});
         try f.at(testing.io, out, &.{}, &diagnostic);
     }
@@ -294,4 +295,133 @@ test "a fault while the tree is put in place is returned and names what it was a
         try testing.expectEqualStrings(fault[1], diagnostic.message);
         try f.expectBeside(&.{ "upstream", "out" });
     }
+}
+
+test "what Windows refuses because it is being deleted is asked for again; what it goes on refusing is an error" {
+    // Any other system says what became of a name, so there the same answers are errors at once.
+    const calls = [_]struct { shakedown.IoCall, []const u8, anyerror }{
+        .{ .dirOpenDir, "out/x", error.Unexpected },
+        .{ .dirRead, "out/x", error.Unexpected },
+        .{ .dirDeleteFile, "out/x/deep/x.h", error.Unexpected },
+        .{ .dirDeleteFile, "out/gone.c", error.Unexpected },
+        .{ .dirDeleteDir, "out/x/deep", error.Unexpected },
+        .{ .dirDeleteDir, "out/x", error.DirNotEmpty },
+        .{ .dirStatFile, "out/x", error.Unexpected },
+    };
+    for (calls) |call| for ([_]u32{ 1, 0 }) |times| {
+        errdefer std.debug.print("{t} of {s}, {d} times\n", .{ call[0], call[1], times });
+        var f: Fixture = try .init();
+        defer f.deinit();
+        try f.write("upstream/x", "a file\n");
+        try f.write("out/x/deep/x.h", "x\n");
+        try f.write("out/gone.c", "gone\n");
+        const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{
+            .{ .at = .{ .nth = .{ .call = call[0], .n = 1, .path = .{ .exact = call[1] } } }, .fault = .{ .fail = call[2] }, .times = times },
+        } });
+        defer fio.deinit();
+        var diagnostic: tree.Diagnostic = .{};
+        defer testing.allocator.free(diagnostic.message);
+        const made = f.at(fio.io(), "out", &.{}, &diagnostic);
+        if (builtin.target.os.tag == .windows and times == 1) {
+            try made;
+            try testing.expectEqualStrings("x file false a file\n\n", try f.listing("out"));
+        } else try expect.failure(call[2], made);
+        try f.expectBeside(&.{ "upstream", "out" });
+    };
+}
+
+/// A file another program is deleting the way that leaves its name until the last handle closes.
+const Deleting = struct {
+    const w = std.os.windows;
+
+    fn begin(dir: Io.Dir, comptime name: []const u8) !w.HANDLE {
+        var handle: w.HANDLE = undefined;
+        var block: w.IO_STATUS_BLOCK = undefined;
+        var wide: w.UNICODE_STRING = .init(std.unicode.wtf8ToWtf16LeStringLiteral(name));
+        const opened = w.ntdll.NtCreateFile(
+            &handle,
+            .{ .STANDARD = .{ .RIGHTS = .{ .DELETE = true }, .SYNCHRONIZE = true } },
+            &.{ .RootDirectory = dir.handle, .ObjectName = &wide },
+            &block,
+            null,
+            .{},
+            .VALID_FLAGS,
+            .OPEN,
+            .{ .NON_DIRECTORY_FILE = true, .IO = .SYNCHRONOUS_NONALERT },
+            null,
+            0,
+        );
+        if (opened != .SUCCESS) return w.unexpectedStatus(opened);
+        errdefer w.CloseHandle(handle);
+        var deletes: w.FILE.DISPOSITION.INFORMATION = .{ .DeleteFile = .TRUE };
+        const marked = w.ntdll.NtSetInformationFile(handle, &block, &deletes, @sizeOf(w.FILE.DISPOSITION.INFORMATION), .Disposition);
+        if (marked != .SUCCESS) return w.unexpectedStatus(marked);
+        return handle;
+    }
+
+    /// Ends one after the other, each a while after the one before.
+    fn end(handles: [2]w.HANDLE) void {
+        for (handles) |handle| {
+            testing.io.sleep(.fromMilliseconds(200), .awake) catch {}; // canceled, it ends at once
+            w.CloseHandle(handle);
+        }
+    }
+};
+
+test "a directory is deleted once each of two files in it, which other programs are deleting, is gone" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    var f: Fixture = try .init();
+    defer f.deinit();
+    for ([_][]const u8{ "x/a.h", "x/b.h", "x/c.h" }) |path| try f.write(path, path);
+    const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{});
+    defer fio.deinit();
+    {
+        const first = try Deleting.begin(f.tmp.dir, "x\\a.h");
+        const second = Deleting.begin(f.tmp.dir, "x\\b.h") catch |err| {
+            Deleting.w.CloseHandle(first);
+            return err;
+        };
+        var ending = testing.io.concurrent(Deleting.end, .{.{ first, second }}) catch |err| {
+            Deleting.w.CloseHandle(first);
+            Deleting.w.CloseHandle(second);
+            return err;
+        };
+        defer ending.await(testing.io);
+        try place.delete(fio.io(), f.arena.allocator(), f.tmp.dir, .{ .path = "x", .kind = .directory });
+    }
+    // Refused while the two were there, and deleted after.
+    try testing.expectEqual(2, fio.count(.dirDeleteDir));
+    try testing.expectError(error.FileNotFound, f.tmp.dir.access(testing.io, "x", .{}));
+}
+
+test "several programs take the same directories of another build away at once" {
+    for (0..50) |_| {
+        var f: Fixture = try .init();
+        defer f.deinit();
+        for ([_][]const u8{ "upstream/x", "upstream/y/y.h", "out/x/deep/x.h", "out/y", "out/z/deep/er/z.h", "out/w/w.h" }) |path| try f.write(path, path);
+        try Crowd.write(&f);
+        try f.make("fresh");
+        try testing.expectEqualStrings(try f.listing("fresh"), try f.listing("out"));
+        try f.expectBeside(&.{ "upstream", "fresh", "out" });
+    }
+}
+
+test "a link to a directory, from another build, is taken away, and what it leads to stays" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    try f.write("upstream/now_file", "a file\n");
+    try f.write("upstream/now_dir/d.h", "d\n");
+    try f.write("real/r.h", "r\n");
+    try f.tmp.dir.createDirPath(testing.io, "out");
+    for ([_][]const u8{ "out/gone", "out/now_file", "out/now_dir" }) |path|
+        f.tmp.dir.symLink(testing.io, "../real", path, .{ .is_directory = true }) catch |err| {
+            // Windows makes a link only for a privileged user.
+            if (builtin.target.os.tag == .windows and (err == error.AccessDenied or err == error.PermissionDenied)) return error.SkipZigTest;
+            return err;
+        };
+    try f.make("fresh");
+    try f.make("out");
+    try testing.expectEqualStrings(try f.listing("fresh"), try f.listing("out"));
+    try testing.expectEqualStrings("r\n", try f.read("real/r.h"));
+    try f.expectBeside(&.{ "upstream", "fresh", "out", "real" });
 }

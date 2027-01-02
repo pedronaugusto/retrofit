@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const aegis = @import("aegis");
 const tree = @import("tree.zig");
 const input = @import("input.zig");
 const Allocator = std.mem.Allocator;
@@ -54,32 +55,86 @@ fn folder(io: Io, gpa: Allocator, dir: Io.Dir, path: []const u8, named: []const 
 
 const Entry = struct { path: []const u8, kind: Io.File.Kind };
 
-/// Every entry of `dir`, a directory before what it holds. What another program takes away
+/// Every entry of `dir`, a directory right before all it holds. What another program takes away
 /// meanwhile is left out.
 fn list(io: Io, arena: Allocator, dir: Io.Dir) Error![]const Entry {
     var entries: std.ArrayList(Entry) = .empty;
-    var walker = try dir.walkSelectively(arena);
-    defer walker.deinit();
-    while (try walker.next(io)) |found| {
-        var entry = found;
-        // Some file systems list an entry without its kind.
-        if (entry.kind == .unknown) entry.kind = try kindOf(io, entry.dir, entry.basename) orelse continue;
-        try entries.append(arena, .{ .path = try arena.dupe(u8, entry.path), .kind = entry.kind });
-        walker.enter(io, entry) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir => {},
-            else => |e| return e,
-        };
+    var ahead: std.ArrayList(Entry) = .empty;
+    try ahead.append(arena, .{ .path = "", .kind = .directory });
+    while (ahead.pop()) |entry| {
+        const top = entry.path.len == 0;
+        if (!top) try entries.append(arena, entry);
+        if (entry.kind != .directory) continue;
+        var held = try Held.open(io, arena, dir, if (top) "." else entry.path) orelse continue;
+        held.dir.deinit(io);
+        for (held.entries) |found| try ahead.append(arena, .{
+            .path = if (top) found.path else try Io.Dir.path.join(arena, &.{ entry.path, found.path }),
+            .kind = found.kind,
+        });
     }
     return entries.items;
 }
 
-/// What stands at `path` in `dir`, or null for nothing.
+/// A directory, open, and its entries, each named as it is there.
+const Held = struct {
+    dir: aegis.own.Dir,
+    entries: []const Entry,
+
+    /// The directory at `path` in `dir`, or null where none stands by now.
+    fn open(io: Io, arena: Allocator, dir: Io.Dir, path: []const u8) Error!?Held {
+        return now(io, arena, dir, path) catch |err| {
+            if (!unnamed(err)) return err;
+            _ = try look(io, dir, path);
+            return now(io, arena, dir, path);
+        };
+    }
+
+    fn now(io: Io, arena: Allocator, dir: Io.Dir, path: []const u8) Error!?Held {
+        const opened = dir.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (noFollow(io, dir, path, err)) {
+            error.FileNotFound, error.NotDir, error.SymLinkLoop => return null,
+            else => |e| return e,
+        };
+        errdefer opened.close(io);
+        var entries: std.ArrayList(Entry) = .empty;
+        var names = opened.iterateAssumeFirstIteration();
+        while (try names.next(io)) |found| {
+            // Some file systems list an entry without its kind.
+            const kind = if (found.kind == .unknown) try kindOf(io, opened, found.name) orelse continue else found.kind;
+            try entries.append(arena, .{ .path = try arena.dupe(u8, found.name), .kind = kind });
+        }
+        return .{ .dir = .init(opened), .entries = entries.items };
+    }
+};
+
+/// Whether `err` may be Windows refusing what another program is deleting, or has just deleted:
+/// by DELETE_PENDING where it is opened, by FILE_DELETED where it was open already. std leaves
+/// both `error.Unexpected`.
+fn unnamed(err: Error) bool {
+    return builtin.target.os.tag == .windows and err == error.Unexpected;
+}
+
+/// The kind of what stands at `path` in `dir`, or null for nothing.
 fn kindOf(io: Io, dir: Io.Dir, path: []const u8) Io.Dir.StatFileError!?Io.File.Kind {
-    const stat = dir.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+    return if (try look(io, dir, path)) |there| there.kind else null;
+}
+
+/// What stands at `path` in `dir`, or null for nothing. On Windows a name that is being deleted
+/// is there until that is done. std asks for it again and again, for four seconds in all, and
+/// then returns `error.FileBusy`; a program that deletes a name is done long before. Where this
+/// one holds a directory on the way to the name open, that may be what the deleting waits for:
+/// a look that may have to wait begins at the output folder, with nothing in it open.
+fn look(io: Io, dir: Io.Dir, path: []const u8) Io.Dir.StatFileError!?Io.File.Stat {
+    return standing(io, dir, path) catch |err| {
+        // Opened, and deleted before it was asked about: the name is asked for anew.
+        return if (unnamed(err)) standing(io, dir, path) else err;
+    };
+}
+
+fn standing(io: Io, dir: Io.Dir, path: []const u8) Io.Dir.StatFileError!?Io.File.Stat {
+    return dir.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => return null,
         else => |e| return e,
     };
-    return stat.kind;
 }
 
 /// Takes away what `out` holds of another tree: each entry the tree in `own` has not, and each
@@ -94,19 +149,17 @@ fn clear(io: Io, gpa: Allocator, arena: Allocator, own: Io.Dir, out: Io.Dir, dia
         if (gone) |above| if (isIn(entry.path, above)) continue;
         errdefer tree.explain(gpa, diagnostic, "{s}, from another build, cannot be taken out of the patched tree", .{entry.path});
         // Asked of the file system, which may hold two spellings of a name for one.
-        const wanted = try kindOf(io, own, entry.path) orelse {
-            try out.deleteTree(io, entry.path);
-            gone = entry.path;
-            continue;
+        const wanted = try kindOf(io, own, entry.path);
+        if (wanted) |kind| if ((kind == .directory) == (entry.kind == .directory)) {
+            // Windows puts nothing in the place of a link that leads to a directory.
+            if (builtin.target.os.tag != .windows or entry.kind != .sym_link) continue;
+            if (try compare(io, own, out, .{ .path = entry.path, .kind = kind }) != .other) continue;
         };
-        if ((wanted == .directory) == (entry.kind == .directory)) continue;
-        if (entry.kind == .directory) {
-            try deleteDirectory(io, arena, out, entry.path);
-            gone = entry.path;
-        } else out.deleteFile(io, entry.path) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir, error.IsDir => {},
-            else => |e| return e,
-        };
+        try delete(io, arena, out, entry);
+        if (entry.kind == .directory) gone = entry.path;
+        // The tree's own goes there next. On Windows the name may still be another program's to
+        // delete, and nothing can be put there until it has: `look` waits.
+        if (builtin.target.os.tag == .windows and wanted != null) _ = try look(io, out, entry.path);
     }
 }
 
@@ -116,22 +169,61 @@ fn isIn(path: []const u8, above: []const u8) bool {
     return rest.len != 0 and Io.Dir.path.isSep(rest[0]);
 }
 
-/// Deletes the directory at `path` with all it holds, and nothing that is no directory. What it
-/// holds goes through the directory's own handle, so none of it is ever looked for by a path
-/// that may lead elsewhere by now.
-fn deleteDirectory(io: Io, arena: Allocator, out: Io.Dir, path: []const u8) Error!void {
-    var names: std.ArrayList([]const u8) = .empty;
-    {
-        var old = out.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (noFollow(io, out, path, err)) {
-            error.FileNotFound, error.NotDir, error.SymLinkLoop => return,
-            else => |e| return e,
+/// What a deletion was refused at: an entry of `out`, and the names in it, which on Windows
+/// count as long as another program is deleting them.
+const Refused = struct {
+    path: []const u8 = "",
+    below: []const Entry = &.{},
+};
+
+/// Deletes `entry` of `out`, a directory with all it holds, and nothing that is of the other
+/// kind by now. On Windows what another program is deleting is waited for, and then the rest is
+/// deleted. A directory that is not empty is waited for by every name it held, so nothing that
+/// was being deleted is left to refuse it: an entry refused again, and with the same error, is
+/// refused for another reason.
+pub fn delete(io: Io, arena: Allocator, out: Io.Dir, entry: Entry) Error!void {
+    var before: struct { path: []const u8, err: ?Error } = .{ .path = "", .err = null };
+    while (true) {
+        var refused: Refused = .{};
+        deleteIn(io, arena, out, out, entry, entry.path, &refused) catch |err| {
+            if (!unnamed(err) and (builtin.target.os.tag != .windows or err != error.DirNotEmpty)) return err;
+            if (before.err) |last| if (last == err and std.mem.eql(u8, before.path, refused.path)) return err;
+            before = .{ .path = refused.path, .err = err };
+            for (refused.below) |below| _ = try look(io, out, try Io.Dir.path.join(arena, &.{ refused.path, below.path }));
+            _ = try look(io, out, refused.path);
+            continue;
         };
-        defer old.close(io);
-        var entries = old.iterate();
-        while (try entries.next(io)) |entry| try names.append(arena, try arena.dupe(u8, entry.name));
-        for (names.items) |name| try old.deleteTree(io, name);
+        return;
     }
-    out.deleteDir(io, path) catch |err| switch (err) {
+}
+
+/// Deletes `entry` of `dir`, which is at `path` in `out`. What a directory holds goes through
+/// its own handle, so none of it is ever deleted by a path that may lead elsewhere by now.
+fn deleteIn(io: Io, arena: Allocator, out: Io.Dir, dir: Io.Dir, entry: Entry, path: []const u8, refused: *Refused) Error!void {
+    var below: []const Entry = &.{};
+    // The innermost is the one that was refused.
+    errdefer if (refused.path.len == 0) {
+        refused.* = .{ .path = path, .below = below };
+    };
+    if (entry.kind != .directory) return dir.deleteFile(io, entry.path) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => {},
+        // Windows deletes a link that leads to a directory as one. A file system with links frees
+        // a deleted name at once, so this look does not wait for the directories open here.
+        error.IsDir => if (builtin.target.os.tag == .windows and try kindOf(io, out, path) == .sym_link) try deleteDir(io, dir, entry.path),
+        else => |e| return e,
+    };
+    {
+        var held = try Held.now(io, arena, dir, entry.path) orelse return;
+        defer held.dir.deinit(io);
+        for (held.entries) |found| try deleteIn(io, arena, out, held.dir.borrow().*, found, try Io.Dir.path.join(arena, &.{ path, found.path }), refused);
+        below = held.entries;
+    }
+    try deleteDir(io, dir, entry.path);
+}
+
+/// Deletes the directory at `path` in `dir`, which holds nothing, if one stands there.
+fn deleteDir(io: Io, dir: Io.Dir, path: []const u8) Io.Dir.DeleteDirError!void {
+    return dir.deleteDir(io, path) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => {},
         else => |e| return e,
     };
@@ -186,10 +278,7 @@ fn put(io: Io, own: Io.Dir, out: Io.Dir, entry: Entry) Error!void {
 
 /// What stands in `out` for the file or link `entry` of `own`.
 fn compare(io: Io, own: Io.Dir, out: Io.Dir, entry: Entry) Error!enum { none, equal, other } {
-    const there = out.statFile(io, entry.path, .{ .follow_symlinks = false }) catch |err| switch (err) {
-        error.FileNotFound => return .none,
-        else => |e| return e,
-    };
+    const there = try look(io, out, entry.path) orelse return .none;
     if (there.kind != entry.kind) return .other;
     if (entry.kind == .sym_link) {
         var buffers: [2][Io.Dir.max_path_bytes]u8 = undefined;

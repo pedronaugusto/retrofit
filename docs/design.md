@@ -59,7 +59,11 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   missing is moved in unless another program was first, one that differs is
   replaced by a rename. What the tree does not hold goes before that, as a file
   may stand where the tree has a directory, and only as the kind it was seen as,
-  as another program may have put the tree's own there by then. The program's
+  as another program may have put the tree's own there by then. On Windows a name
+  another program is deleting stays until that is done, and refuses every call
+  on it: it is waited for, from the output folder and with no directory in it
+  open, as one held open may be what the deleting waits for. One that is still
+  there after four seconds fails by its name. The program's
   folder goes on every way out; one that is killed leaves it in the cache's
   folder for that output, which nothing reads. For the same reason the series is
   named to the program by its directory and its patches' names, which are in
