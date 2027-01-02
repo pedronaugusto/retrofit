@@ -297,8 +297,9 @@ test "a fault while the tree is put in place is returned and names what it was a
     }
 }
 
-test "what Windows refuses because it is being deleted is asked for again; what it goes on refusing is an error" {
-    // Any other system says what became of a name, so there the same answers are errors at once.
+test "what is refused because it is being deleted is asked for again; what goes on being refused is an error" {
+    // Linux and the BSDs say what became of a name, so there the same answers are errors at once.
+    // So does macOS of a directory that is not empty.
     const calls = [_]struct { shakedown.IoCall, []const u8, anyerror }{
         .{ .dirOpenDir, "out/x", error.Unexpected },
         .{ .dirRead, "out/x", error.Unexpected },
@@ -322,7 +323,8 @@ test "what Windows refuses because it is being deleted is asked for again; what 
         var diagnostic: tree.Diagnostic = .{};
         defer testing.allocator.free(diagnostic.message);
         const made = f.at(fio.io(), "out", &.{}, &diagnostic);
-        if (builtin.target.os.tag == .windows and times == 1) {
+        const again = builtin.target.os.tag == .windows or (builtin.target.os.tag.isDarwin() and call[2] == error.Unexpected);
+        if (again and times == 1) {
             try made;
             try testing.expectEqualStrings("x file false a file\n\n", try f.listing("out"));
         } else try expect.failure(call[2], made);

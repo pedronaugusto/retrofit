@@ -9,6 +9,7 @@
 ### Fixed
 
 - `patched`, on Windows: several programs that take another build's directories out of one folder at once each end well. One that met what another was deleting, or had just deleted, ended with `error.Unexpected` or `error.DirNotEmpty`. Now it waits until the name is free; one that stays held for four seconds is `error.FileBusy`, with its name.
+- `patched`, on macOS: several programs that take the same directories of another build away at once each end well. In rare cases one that read a directory another had just deleted ended with `error.Unexpected`.
 - `patched`, on Windows: a link of another build that leads to a directory is taken out of the patched tree.
 
 ## [0.3.0] - 2026-12-29

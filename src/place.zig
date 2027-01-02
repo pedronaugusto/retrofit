@@ -106,11 +106,13 @@ const Held = struct {
     }
 };
 
-/// Whether `err` may be Windows refusing what another program is deleting, or has just deleted:
-/// by DELETE_PENDING where it is opened, by FILE_DELETED where it was open already. std leaves
-/// both `error.Unexpected`.
+/// Whether `err` may be the system refusing what another program is deleting, or has just
+/// deleted. Windows refuses by DELETE_PENDING where it is opened, and by FILE_DELETED where it
+/// was open already. macOS now and then refuses to read an open directory that was deleted, by
+/// ENOENT, and else says that it is empty. std leaves all three `error.Unexpected`; ENOENT from
+/// Linux or a BSD is the end of the directory to it.
 fn unnamed(err: Error) bool {
-    return builtin.target.os.tag == .windows and err == error.Unexpected;
+    return (builtin.target.os.tag == .windows or builtin.target.os.tag.isDarwin()) and err == error.Unexpected;
 }
 
 /// The kind of what stands at `path` in `dir`, or null for nothing.
@@ -177,10 +179,10 @@ const Refused = struct {
 };
 
 /// Deletes `entry` of `out`, a directory with all it holds, and nothing that is of the other
-/// kind by now. On Windows what another program is deleting is waited for, and then the rest is
-/// deleted. A directory that is not empty is waited for by every name it held, so nothing that
-/// was being deleted is left to refuse it: an entry refused again, and with the same error, is
-/// refused for another reason.
+/// kind by now. Where the system refused what another program is deleting, it is asked again; on
+/// Windows that is waited for first. There a directory that is not empty is waited for by every
+/// name it held, so nothing that was being deleted is left to refuse it: an entry refused again,
+/// and with the same error, is refused for another reason.
 pub fn delete(io: Io, arena: Allocator, out: Io.Dir, entry: Entry) Error!void {
     var before: struct { path: []const u8, err: ?Error } = .{ .path = "", .err = null };
     while (true) {
