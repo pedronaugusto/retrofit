@@ -82,10 +82,11 @@ const Held = struct {
 
     /// The directory at `path` in `dir`, or null where none stands by now.
     fn open(io: Io, arena: Allocator, dir: Io.Dir, path: []const u8) Error!?Held {
-        return now(io, arena, dir, path) catch |err| {
-            if (!unnamed(err)) return err;
+        var patience: Patience = .{};
+        while (true) return now(io, arena, dir, path) catch |err| {
+            if (!unnamed(err) or !try patience.lasts(io)) return err;
             _ = try look(io, dir, path);
-            return now(io, arena, dir, path);
+            continue;
         };
     }
 
@@ -115,6 +116,30 @@ fn unnamed(err: Error) bool {
     return (builtin.target.os.tag == .windows or builtin.target.os.tag.isDarwin()) and err == error.Unexpected;
 }
 
+/// For how long a name is asked for again, from its first refusal on: as long as std itself
+/// waits for one that is being deleted. How often it was refused says nothing: each refusal may
+/// be of another deletion, of what stood there first or of what was put there since. What is
+/// refused for all that time is so for another reason.
+const Patience = struct {
+    const Instant = aegis.units.Instant(.awake, .nanosecond, i96);
+    const Duration = aegis.units.Duration(.nanosecond, i96);
+    const long: Duration = .literal("4s");
+
+    ends: ?Instant = null,
+    pause: Duration = .literal("1ms"),
+
+    /// Whether to ask again, after a pause for the other program: each twice the one before.
+    fn lasts(patience: *Patience, io: Io) Io.Cancelable!bool {
+        const now: Instant = .fromTimestamp(Io.Clock.awake.now(io), .exact);
+        const ends = patience.ends orelse now.saturatingAdd(long);
+        patience.ends = ends;
+        if (now.compare(ends) != .lt) return false;
+        try io.sleep(patience.pause.toIoDuration(), .awake);
+        patience.pause = patience.pause.saturatingAdd(patience.pause);
+        return true;
+    }
+};
+
 /// The kind of what stands at `path` in `dir`, or null for nothing.
 fn kindOf(io: Io, dir: Io.Dir, path: []const u8) Io.Dir.StatFileError!?Io.File.Kind {
     return if (try look(io, dir, path)) |there| there.kind else null;
@@ -126,9 +151,11 @@ fn kindOf(io: Io, dir: Io.Dir, path: []const u8) Io.Dir.StatFileError!?Io.File.K
 /// one holds a directory on the way to the name open, that may be what the deleting waits for:
 /// a look that may have to wait begins at the output folder, with nothing in it open.
 fn look(io: Io, dir: Io.Dir, path: []const u8) Io.Dir.StatFileError!?Io.File.Stat {
-    return standing(io, dir, path) catch |err| {
+    var patience: Patience = .{};
+    while (true) return standing(io, dir, path) catch |err| {
         // Opened, and deleted before it was asked about: the name is asked for anew.
-        return if (unnamed(err)) standing(io, dir, path) else err;
+        if (!unnamed(err) or !try patience.lasts(io)) return err;
+        continue;
     };
 }
 
@@ -181,16 +208,18 @@ const Refused = struct {
 /// Deletes `entry` of `out`, a directory with all it holds, and nothing that is of the other
 /// kind by now. Where the system refused what another program is deleting, it is asked again; on
 /// Windows that is waited for first. There a directory that is not empty is waited for by every
-/// name it held, so nothing that was being deleted is left to refuse it: an entry refused again,
-/// and with the same error, is refused for another reason.
+/// name it held, so nothing that was being deleted is left to refuse it. An entry has the time
+/// `Patience` gives from its own first refusal on.
 pub fn delete(io: Io, arena: Allocator, out: Io.Dir, entry: Entry) Error!void {
-    var before: struct { path: []const u8, err: ?Error } = .{ .path = "", .err = null };
+    var patience: Patience = .{};
+    var last: []const u8 = "";
     while (true) {
         var refused: Refused = .{};
         deleteIn(io, arena, out, out, entry, entry.path, &refused) catch |err| {
             if (!unnamed(err) and (builtin.target.os.tag != .windows or err != error.DirNotEmpty)) return err;
-            if (before.err) |last| if (last == err and std.mem.eql(u8, before.path, refused.path)) return err;
-            before = .{ .path = refused.path, .err = err };
+            if (!std.mem.eql(u8, last, refused.path)) patience = .{};
+            last = refused.path;
+            if (!try patience.lasts(io)) return err;
             for (refused.below) |below| _ = try look(io, out, try Io.Dir.path.join(arena, &.{ refused.path, below.path }));
             _ = try look(io, out, refused.path);
             continue;

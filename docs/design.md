@@ -65,7 +65,9 @@ retrofit on bay; `bay outdated` only counts the series it finds in
   open, as one held open may be what the deleting waits for. One that is still
   there after four seconds fails by its name. macOS in rare cases refuses to read
   a directory that was deleted once it was open, where it else says that it is
-  empty: the name is asked for again, at once. The program's
+  empty: the name is asked for again. So it is wherever a refusal may be of a
+  deletion: each may be of another one, so it is time that ends the asking, the
+  same four seconds, and not how often. The program's
   folder goes on every way out; one that is killed leaves it in the cache's
   folder for that output, which nothing reads. For the same reason the series is
   named to the program by its directory and its patches' names, which are in

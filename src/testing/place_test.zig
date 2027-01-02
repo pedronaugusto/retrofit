@@ -297,7 +297,7 @@ test "a fault while the tree is put in place is returned and names what it was a
     }
 }
 
-test "what is refused because it is being deleted is asked for again; what goes on being refused is an error" {
+test "what is refused because it is being deleted is asked for again, however often; what is refused for four seconds is an error" {
     // Linux and the BSDs say what became of a name, so there the same answers are errors at once.
     // So does macOS of a directory that is not empty.
     const calls = [_]struct { shakedown.IoCall, []const u8, anyerror }{
@@ -309,14 +309,17 @@ test "what is refused because it is being deleted is asked for again; what goes 
         .{ .dirDeleteDir, "out/x", error.DirNotEmpty },
         .{ .dirStatFile, "out/x", error.Unexpected },
     };
-    for (calls) |call| for ([_]u32{ 1, 0 }) |times| {
+    for (calls) |call| for ([_]u32{ 1, 2, 3, 0 }) |times| {
         errdefer std.debug.print("{t} of {s}, {d} times\n", .{ call[0], call[1], times });
         var f: Fixture = try .init();
         defer f.deinit();
         try f.write("upstream/x", "a file\n");
         try f.write("out/x/deep/x.h", "x\n");
         try f.write("out/gone.c", "gone\n");
-        const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{
+        // Its time moves by the pauses alone.
+        var clock: shakedown.Clock = .init(testing.io, .{ .advance = .{ .auto = .{} } });
+        const began = clock.read(.awake);
+        const fio = try shakedown.FaultIo.init(testing.allocator, clock.io(), .{ .plan = &.{
             .{ .at = .{ .nth = .{ .call = call[0], .n = 1, .path = .{ .exact = call[1] } } }, .fault = .{ .fail = call[2] }, .times = times },
         } });
         defer fio.deinit();
@@ -324,7 +327,9 @@ test "what is refused because it is being deleted is asked for again; what goes 
         defer testing.allocator.free(diagnostic.message);
         const made = f.at(fio.io(), "out", &.{}, &diagnostic);
         const again = builtin.target.os.tag == .windows or (builtin.target.os.tag.isDarwin() and call[2] == error.Unexpected);
-        if (again and times == 1) {
+        const waited = began.durationTo(clock.read(.awake)).toMilliseconds();
+        try testing.expect(if (!again) waited == 0 else if (times == 0) waited >= 4_000 else waited < 100);
+        if (again and times != 0) {
             try made;
             try testing.expectEqualStrings("x file false a file\n\n", try f.listing("out"));
         } else try expect.failure(call[2], made);
