@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-02
+
 ### Changed
 
 - Developed on preflight 0.28.0.
